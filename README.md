@@ -13,7 +13,7 @@ Moving light for Home Assistant that paints every zone of a Govee lamp on its ow
 
 Northern lights, Fireside, Ocean, Christmas, Shooting stars, Sunset, Snowfall, Party, Thunderstorm, Fireworks, Neon, Lava lamp.
 
-Every mode is one scene for the whole home: light walks from lamp to lamp in the order of their positions, up a tall lamp and on to the next, up the first bar of a pair and down the second. A lamp in a room of its own plays along by itself.
+Every mode is one scene for the whole home: light walks from lamp to lamp in the order of their positions, up a tall lamp and on to the next, up the first bar of a pair and down the second. Lamps that lie flat, like light bars under a cabinet, take the start and the end of every bar (`along: [0.72, 0.86, 0.68, 0.52]`), and the light runs along them. A lamp in a room of its own plays along by itself.
 
 Thunderstorm, Fireworks and Party contain flashes, never more than three in a second, at any speed.
 

@@ -96,6 +96,7 @@ class Controller:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
+        self._white: dict[str, str] = {}  # what became of the white LEDs when the last mode started
         self._took: dict[str, tuple[int, float, float]] = {}  # commands to each lamp: how many, seconds in all, longest
         self.engine = Engine()
         self.speeds = Speeds()
@@ -259,8 +260,7 @@ class Controller:
             pure = render.full(render.pure(max(lamp.look(clock()), key=max)))
             if min(led(pure)) > 12 or max(pure) <= 0:
                 pure = AMBER
-            await self._light(eid, rgb_color=led(pure))
-            await asyncio.sleep(0.15)
+            await self._no_white(lamp, led(pure))
             if self.lamps.get(eid) is not lamp or lamp.leave:
                 return
             start = render.dim(pure, min(1.0, old / lamp.level))
@@ -273,6 +273,30 @@ class Controller:
             await asyncio.sleep(SETTLE + 0.25)
             if self.lamps.get(eid) is lamp and not lamp.leave:
                 await self._light(eid, **_bright(lamp.level))  # so that Home Assistant knows, too
+
+    async def _no_white(self, lamp: Lamp, rgb: list[int]) -> None:
+        """Bring a lamp into color, and do not go on before it says so. Some ignore what comes right after they are switched on."""
+        eid, device = lamp.entity_id, self._device(lamp.entity_id)
+        for attempt in range(1, 9):
+            await self._light(eid, rgb_color=rgb)
+            await asyncio.sleep(0.15)
+            if self.lamps.get(eid) is not lamp or lamp.leave:
+                return
+            asked = getattr(device, "lastseen", None)
+            self.engine.send(lamp, protocol.status())
+            for _ in range(10):
+                await asyncio.sleep(0.03)
+                if getattr(device, "lastseen", None) != asked:
+                    break
+            else:
+                self._white[eid] = f"no answer after {attempt}"
+                if attempt >= 4:
+                    return
+                continue
+            if not getattr(device, "temperature_color", 0):
+                self._white[eid] = f"off after {attempt}"
+                return
+            self._white[eid] = f"still on after {attempt}"
 
     async def _end(self, lamp: Lamp, fade: float) -> None:
         eid = lamp.entity_id
@@ -352,8 +376,8 @@ class Controller:
             # never pile up commands on a bulb that is slow to answer
             if news and available and now >= lamp.held and (busy is None or busy.done()):
                 fade = FADE_IN * 0.7 if fresh else 0.1 if sudden and light > sent[1] + 35 else round(beat * 1.15, 1)
-                if not fresh and min(light, sent[1]) > 6 and render.unlike(rgb, sent[0]) > 0.4:
-                    job = self._swap(lamp, sent[0], rgb, light, 0.1 if sudden else min(beat * 0.6, 0.6))
+                if not fresh and render.unlike(rgb, sent[0]) > 0.4:
+                    job = self._turn(lamp, sent[0], rgb, light, now, end + 0.3)
                 else:
                     job = self._light(eid, rgb_color=rgb, transition=fade, **_bright(light))
                 busy = self._job(job, f"fade {eid}")
@@ -367,12 +391,21 @@ class Controller:
             except TimeoutError:
                 pass
 
-    async def _swap(self, lamp: Lamp, old: list[int], new: list[int], light: int, seconds: float) -> None:
-        """Change to a very different color in the dark. Left to itself, a bulb would fade from red to green through a pale yellow."""
-        for rgb, fade, bright, wait in ((old, seconds, 1, seconds), (new, 0, 1, 0.1), (new, max(seconds, 0.3), light, 0)):
+    async def _turn(self, lamp: Lamp, old: list[int], new: list[int], light: int, now: float, end: float) -> None:
+        """Change to a very different color where the mode is darkest. Left to itself, a bulb would fade from red to green through a pale yellow."""
+        low, when = min(((max(lamp.look(now + (end - now) * i / 8)[0]), i / 8) for i in range(9)), default=(0.0, 0.5))
+        down = min(max(when, 0.25), 0.7) * (end - now) * 0.8
+        dark = max(1, min(8, light, round(low * lamp.level)))
+        up = max(end - now - down - 0.1, 0.25)
+        steps = (
+            ({"rgb_color": old, "transition": round(down, 1), **_bright(dark)}, down),
+            ({"rgb_color": new, "transition": 0}, 0.08),
+            ({"transition": round(up, 1), **_bright(light)}, 0),
+        )
+        for data, wait in steps:
             if self.lamps.get(lamp.entity_id) is not lamp or lamp.leave:
                 return  # someone else took over, or the mode is ending
-            await self._light(lamp.entity_id, rgb_color=rgb, transition=round(fade, 1), **_bright(bright))
+            self._job(self._light(lamp.entity_id, **data), f"turn {lamp.entity_id}")
             await asyncio.sleep(wait)
 
     async def _set_level(self, lamp: Lamp, level: float) -> None:
@@ -406,6 +439,7 @@ class Controller:
         took, self._took = self._took, {}
         return {
             "zones": self.engine.timing(),
+            "white": dict(self._white),
             "commands": {eid: {"count": n, "average_ms": round(total / n * 1000), "worst_ms": round(worst * 1000)} for eid, (n, total, worst) in took.items()},
         }
 

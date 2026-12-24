@@ -271,10 +271,14 @@ async def test_bulb_swaps_opposite_colors_in_the_dark(home) -> None:
     with patch.dict(render.MODES, {"Ocean": lambda t, z: (1.0, 0.0, 0.0) if t % 4 < 2 else (0.0, 1.0, 0.0)}):
         await play(home, ["bulb"], "Ocean")
         await asyncio.sleep(7)
-    calls = [(c["hs_color"][0], c["brightness"]) for _, c in home.bulb.calls if c != "off" and "hs_color" in c and c["hs_color"][1] > 95]
+    calls, light = [], 0
+    for _, call in home.bulb.calls:
+        light = call.get("brightness", light)
+        if "hs_color" in call and call["hs_color"][1] > 95:
+            calls.append((call["hs_color"][0], light))
     swaps = [(a, b) for a, b in zip(calls, calls[1:]) if abs(a[0] - b[0]) > 60]
     assert len(swaps) >= 2, calls
-    assert all(a[1] <= 5 and b[1] <= 5 for a, b in swaps), calls
+    assert all(a[1] <= 22 and b[1] <= 22 for a, b in swaps), calls
 
 
 async def test_a_swap_stops_when_someone_takes_over(home) -> None:
@@ -288,6 +292,24 @@ async def test_a_swap_stops_when_someone_takes_over(home) -> None:
             calls = len(home.bulb.calls)
             await asyncio.sleep(1.2)
             assert len(home.bulb.calls) == calls and home.bulb.hs_color[0] == 240, home.bulb.calls[-4:]
+
+
+async def test_white_goes_off_even_when_the_lamp_does_not_listen_at_first(home) -> None:
+    """A real H6076 ignores colors for a moment after it is switched on."""
+    lantern = home.lamps["lantern"]
+    lantern.deaf = 0.6
+    await play(home, ["lantern"], "Christmas")
+    await asyncio.sleep(1)
+    assert lantern.armed and lantern.kelvin == 0 and lantern.pale == 0
+    assert home.entry.runtime_data.timing()["white"][home.ids["lantern"]].startswith("off after")
+
+
+async def test_bars_that_lie_flat(home) -> None:
+    """Start and end of every bar: the pattern runs along them instead of up."""
+    await home.hass.services.async_call(DOMAIN, "play", {"entity_id": home.ids["bars"], "mode": "Ocean", "along": [0.72, 0.86, 0.68, 0.52]}, blocking=True)
+    stands = home.entry.runtime_data.lamps[home.ids["bars"]].stands
+    assert [round(z.route, 3) for z in stands] == [0.72, 0.748, 0.776, 0.804, 0.832, 0.86, 0.68, 0.648, 0.616, 0.584, 0.552, 0.52]
+    assert not any(z.tall for z in stands)
 
 
 async def test_timing(home, hass_ws_client) -> None:

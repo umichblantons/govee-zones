@@ -17,6 +17,8 @@ class FakeLamp:
         self.armed, self.ready, self.frame = False, 0.0, None
         self.log: list[tuple] = []  # time, event, detail
         self.seen: list[tuple] = []  # time, on, armed, brightness, zones
+        self.deaf = 0.0  # seconds after being switched on in which it ignores colors, like a real H6076
+        self.since = 0.0
         self.pale = 0  # frames that shone on top of lit white LEDs
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._socket.bind((ip, 4003))
@@ -60,6 +62,10 @@ class FakeLamp:
         if cmd == "razer":
             return self._razer(now, base64.b64decode(data["pt"]))
         self.log.append((now, cmd, data))
+        if cmd == "turn" and data["value"] and not self.on:
+            self.since = now
+        if cmd == "colorwc" and now - self.since < self.deaf:
+            return
         if cmd == "turn":
             self.on = bool(data["value"])
             self.armed = False  # a power command closes the channel

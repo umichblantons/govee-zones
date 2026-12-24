@@ -32,7 +32,7 @@
         },
         "along": {
           "name": "Position",
-          "description": "How far along the home the lamp stands, from 0 at one end to 1 at the other. Waves travel in this direction. A lamp with two columns can have a position for each."
+          "description": "How far along the home the lamp stands, from 0 at one end to 1 at the other. Waves travel in this direction. A lamp with two columns can have a position for each. A lamp that lies flat takes the start and the end of every column, in the order of its zones."
         },
         "alone": {
           "name": "Stands alone",

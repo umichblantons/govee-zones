@@ -13,7 +13,13 @@ def lamp(along: float, zones: int, seed: float, alone: bool = False, side: int =
     return out
 
 
-SPOTS = [lamp(0.0, 7, 1.3, alone=True), lamp(0.0, 4, 4.4), lamp(0.76, 6, 2.1, side=-1), lamp(0.93, 6, 4.8, side=1), lamp(0.29, 1, 5.0), lamp(0.46, 1, 6.0), lamp(1.0, 1, 7.0)]
+def bar(start: float, end: float, side: int) -> list[Zone]:
+    """One bar of a pair that lies flat."""
+    places = [start + (end - start) * i / 5 for i in range(6)]
+    return [Zone(along=p, route=p, gap=0.2, seed=2.1, side=side) for p in places]
+
+
+SPOTS = [lamp(0.0, 7, 1.3, alone=True), lamp(0.0, 4, 4.4), bar(0.72, 0.86, -1), bar(0.68, 0.52, 1), lamp(0.29, 1, 5.0), lamp(0.46, 1, 6.0), lamp(1.0, 1, 7.0)]
 FLASHES = {"Thunderstorm", "Fireworks", "Shooting stars", "Party"}
 
 

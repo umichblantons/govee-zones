@@ -101,8 +101,14 @@ class Lamp:
         each = max(count // self.columns, 1)
         gap = 1 / (each - 1) if each > 1 else 1.0
         self.stands = []
+        lies = each > 1 and len(self.along) == 2 * self.columns  # where every column starts and ends: the lamp lies flat
         for i in range(count):
             column = min(i // each, self.columns - 1)
+            if lies:
+                start, end = self.along[2 * column : 2 * column + 2]
+                place = start + (end - start) * (i - column * each) * gap
+                self.stands.append(render.Zone(along=place, route=place, gap=gap, seed=self.seed, side=(1 if column else -1) if self.columns == 2 else 0))
+                continue
             along = self.along[min(column, len(self.along) - 1)]
             up = (i - column * each) * gap if each > 1 else 0.5
             side = (1 if column else -1) if self.columns == 2 else 0

@@ -47,6 +47,11 @@ def color(rgb: Sequence[int]) -> bytes:
     return _packet("colorwc", {"color": {"r": rgb[0], "g": rgb[1], "b": rgb[2]}, "colorTemInKelvin": 0})
 
 
+def status() -> bytes:
+    """Ask a lamp how it is. It answers the built-in integration."""
+    return _packet("devStatus", {})
+
+
 def brightness(percent: int) -> bytes:
     """Set the brightness of the whole lamp."""
     return _packet("brightness", {"value": percent})
