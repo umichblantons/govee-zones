@@ -26,6 +26,8 @@ GAMMA = 1.8  # an LED at half power looks much brighter than half; this makes fa
 HUE = 2.2  # the same for the balance between red, green and blue
 BALANCE = (1.0, 0.69, 0.94)  # green LEDs are much brighter than red ones; without this, gold comes out lemon and cyan nearly white
 
+PALE = 0.35  # how much of its power pure green gives up
+
 type Color = tuple[float, float, float]
 
 
@@ -33,13 +35,15 @@ def clock() -> float:
     return time.time() - EPOCH
 
 
-def led(color: Color) -> list[int]:
+def led(color: Color, pale: float = PALE) -> list[int]:
     """What an LED needs to look like this color."""
     top = max(color)
     if top <= 0:
         return [0, 0, 0]
     parts = [(v / top) ** HUE * k for v, k in zip(color, BALANCE)]
-    light = top**GAMMA * 255 / max(parts)
+    # pure green is so bright to the eye that it washes out to mint next to other colors; yellow, cyan and white are not touched
+    clear = max(0.0, color[1] - max(color[0], color[2])) / top
+    light = top**GAMMA * (1 - pale * clear) * 255 / max(parts)
     return [round(v * light) for v in parts]
 
 
@@ -77,7 +81,7 @@ class Lamp:
     mode: str = ""
     level: float = 100.0
     paint: list[Color] | None = None
-    slow: bool = False  # needs seconds for every change
+    exact: bool = False  # show the painted colors as they are
 
     lit: bool = False
     starting: bool = False  # what the lamp says about itself can still be from before it was switched on
@@ -138,7 +142,6 @@ class Lamp:
                     route=render.route(along, up, each > 1, self.alone, side),
                     home=along,
                     run=up,
-                    slow=self.slow,
                 )
             )
 
@@ -268,7 +271,7 @@ class Engine:
                 return
         frame = lamp.frame(now)
         if lamp.zones:
-            self._put(lamp, protocol.zones([led(c) for c in frame]))
+            self._put(lamp, protocol.zones([led(c, 0 if lamp.exact else PALE) for c in frame]))
             if lamp.brighten:
                 lamp.brighten = False
                 self._put(lamp, protocol.brightness(round(lamp.level)))

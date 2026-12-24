@@ -18,7 +18,9 @@ TwinkleFox by Mark Kriegsman, and the slow effects of WLED):
                 travels the same way, so it never looks random
     pure        two of the three LEDs at most; the third one only makes a color pale
     neighbors   colors that follow each other mix well; opposite ones, like red and
-                green, trade places in a soft valley of light, never through yellow
+                green, trade places in the dark, never through yellow
+    on the wall the zones of a lamp mix on the wall behind it, and that is what a room
+                sees: a lamp shows a part of a wave, not a whole one, or the wall stands still
 """
 
 from dataclasses import dataclass
@@ -41,12 +43,12 @@ class Zone:
     route: float = 0.0  # when something that walks through the home gets here: 0 first, 1 last
     home: float = 0.0  # where the middle of its lamp is along the open space
     run: float = 0.5  # where it is in its own lamp, the way things travel: 0 first, 1 last
-    slow: bool = False  # the lamp needs seconds for every change
 
 
-ALONE = 0.7  # how long the route through a lamp on its own is
-TALL = 0.45  # and through any other tall lamp
-FLAT = 2.6  # how much more of the pattern a lamp that lies flat shows than its length would; else it is all one color
+# How much of a pattern one lamp shows. The zones of a lamp mix on the wall: with a whole wave inside a lamp, the wall would never change
+ALONE = 0.24  # how long the route through a lamp on its own is
+TALL = 0.16  # and through any other tall lamp
+FLAT = 1.1  # how much more of the pattern a lamp that lies flat shows than its length would
 
 
 def route(along: float, up: float, tall: bool, alone: bool, side: int) -> float:
@@ -56,7 +58,7 @@ def route(along: float, up: float, tall: bool, alone: bool, side: int) -> float:
     if alone:
         return ALONE * up
     if side:
-        return along - 0.2 + 0.35 * (up if side < 0 else 1 - up)
+        return along - 0.1 + 0.16 * (up if side < 0 else 1 - up)
     return along + TALL * up
 
 
@@ -185,7 +187,7 @@ def swell(z: Zone, t: float, seconds: float, waves: float, depth: float) -> floa
 
 def shade(z: Zone) -> float:
     """Where a zone is on the way of the colors. Light moves all through a lamp, but its colors stay close, or they would mix to white on the wall."""
-    return z.home + 0.35 * (z.route - z.home)
+    return z.home + 0.8 * (z.route - z.home)
 
 
 def sway(t: float, z: Zone, *layers: tuple[float, float, float, float]) -> float:
@@ -193,27 +195,21 @@ def sway(t: float, z: Zone, *layers: tuple[float, float, float, float]) -> float
     return 0.5 + 0.5 * sum(share * sin(2 * pi * (z.route * waves - t / seconds + shift)) for share, waves, seconds, shift in layers)
 
 
-def walk(z: Zone) -> float:
-    """Seconds until something that runs through the home at a steady pace gets here: up a tall lamp, along the ones that lie flat, on to the next."""
-    return 0.9 * z.run if z.alone else 2.4 * z.along + (0.5 * z.run if z.tall else 0.0)
-
-
 # the modes -------------------------------------------------------------------
-_RED, _GREEN = rgb("ff0000", "00f030")
-CAROL = 4.4  # seconds between two changes
+# green at half the power of red, as in the classic holiday palettes: any brighter and it washes out to mint and drowns the red next to it
+_RED, _GREEN = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
 
 
 def christmas(t: float, z: Zone) -> RGB:
-    """Red and green side by side, every lamp in the other color than its neighbors. A change runs through the home from lamp to lamp,
-    and they all trade places; twice in between a glow runs the same way."""
-    t -= walk(z)
-    place = round(5 * z.home)  # never both colors in one lamp for long: together they would light the wall yellow
-    glow = 0.6 + 0.4 * tail((t - 0.25) % (CAROL / 2), 0.22, 0.8)
-    if z.slow:  # sits out every other change
-        return full((_RED, _GREEN)[(floor(t / CAROL / 2) + place) % 2], glow)
-    k = floor(t / CAROL)
-    edge = min(t - k * CAROL, (k + 1) * CAROL - t)
-    return full((_RED, _GREEN)[(k + place) % 2], glow * (0.1 + 0.9 * ease(edge / 0.18)))
+    """Bands of red and green light drift through the home from the window to the door, with soft darkness between them. A lamp rises, glows,
+    sinks into the dark and comes back in the other color, while a ripple runs through the light."""
+    place = z.home + (0.2 * (z.run - 0.5) if z.alone else 0.07 * (z.run - 0.5) if z.tall else z.along - z.home)
+    x = t / 5.6 - 2.1 * place
+    k = floor(x)
+    light = ease((1.7 if z.gap < 1 else 2.4) * sin(pi * (x - k)) ** 2)  # one zone alone needs less darkness than two colors in one lamp
+    light = 0.1 + 0.9 * light
+    ripple = 0.5 + 0.5 * sin(2 * pi * (t / 1.9 - z.home * 3 - 0.8 * z.run))
+    return dim((_RED, _GREEN)[k % 2], light * (0.72 + 0.28 * ripple))
 
 
 _FIRE = rgb("ffb000", "ff8800", "ff5a00", "ff2800", "e01000")
@@ -270,7 +266,7 @@ _DUSK = rgb("ffa800", "ff6c00", "ff2408", "ff0060", "c000f0", "ff0060", "ff2408"
 
 def sunset(t: float, z: Zone) -> RGB:
     """The evening sky passes through the home in a minute: gold, orange, red, rose, violet, and back."""
-    return dim(ring(_DUSK, shade(z) * 0.5 - t / 60), swell(z, t, 6, 1.7, 0.42))
+    return dim(ring(_DUSK, shade(z) * 0.5 - t / 60), swell(z, t, 6, 1.7, 0.45))
 
 
 _ICE = rgb("0040ff", "0078ff", "00a0ff", "0078ff")

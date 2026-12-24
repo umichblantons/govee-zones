@@ -82,41 +82,58 @@ def test_vivid_on_a_wall(mode: str) -> None:
     """Bright and deep colors, on the lamp and where its light mixes in the room."""
     for spot in SPOTS:
         power, lamp_color, wall_color, _ = room(mode, spot)
-        assert power > (0.2 if mode in NIGHTS else 0.45), (mode, spot[0], power)
+        assert power > (0.2 if mode in NIGHTS else 0.35 if mode == "Christmas" else 0.45), (mode, spot[0], power)
         assert lamp_color > (0.7 if mode == "Snowfall" else 0.85), (mode, spot[0], lamp_color)
         assert wall_color > (0.7 if mode == "Snowfall" else 0.83), (mode, spot[0], wall_color)
 
 
 def test_christmas_is_red_and_green() -> None:
-    """Never gold or white, and hardly ever red and green on one lamp, which would light the wall yellow."""
+    """Only ever red or green, and never both on one lamp: together they light the wall yellow, and white on camera."""
     for spot in SPOTS:
-        for i in range(8 * 120):
-            for z in spot:
-                r, g, b = led(look("Christmas", 1e6 + i / 8, z))
-                assert min(r, g) <= 14 and b < 20, (i, z, r, g, b)
-        power, _, _, clear = room("Christmas", spot)
-        assert power > 0.45 and clear > 0.8, (spot[0], power, clear)
+        for i in range(12 * 120):
+            lit = [led(look("Christmas", 1e6 + i / 12, z)) for z in spot]
+            for r, g, b in lit:
+                assert b == 0 and (g == 0 or r <= 0.2 * g + 1), (i, r, g, b)
+            red = sum(c[0] for c in lit if c[1] == 0) / len(spot)
+            green = sum(c[1] for c in lit) / len(spot) / BALANCE[1]
+            assert min(red, green) < 0.12 * 255, (spot[0], i, red, green)
+        power = room("Christmas", spot)[0]
+        assert power > 0.35, (spot[0], power)
 
 
-def test_christmas_runs_through_the_home() -> None:
-    """Neighbors never share a color, and every change goes from one end of the home to the other at a steady pace."""
-    line = sorted((spot[len(spot) // 2] for spot in SPOTS[1:]), key=lambda z: z.home)
-    changes = [[] for _ in line]
-    old = None
-    for i in range(20 * 60):
-        red = [(c := look("Christmas", 1e6 + i / 20, z))[0] > c[1] for z in line]
-        for k, (a, b) in enumerate(zip(old or red, red)):
-            if a != b:
-                changes[k].append(i / 20)
-        old = red
-    first = changes[0][2]
-    for z, times in zip(line, changes):
-        passed = next(x for x in times if x >= first) - first
-        assert passed == pytest.approx(2.4 * (z.along - line[0].along) - 0.33 * (z is not line[0]), abs=0.12)
-        assert all(4.3 < b - a < 4.5 for a, b in zip(times, times[1:]))
-    settled = next(i for i in range(88) if all(abs((i / 20 - x + 2.2) % 4.4 - 2.2) > 0.4 for c in changes for x in c))
-    red = [(c := look("Christmas", 1e6 + settled / 20, z))[0] > c[1] for z in line]
-    assert all(a != b for a, b in zip(red, red[1:])), red
+def test_christmas_green_is_no_brighter_than_red() -> None:
+    red = max(led(look("Christmas", 1e6 + i / 12, SPOTS[4][0]))[0] for i in range(12 * 60))
+    green = max(led(look("Christmas", 1e6 + i / 12, SPOTS[4][0]))[1] for i in range(12 * 60))
+    assert red == 255 and 0.42 < green / red < 0.58
+
+
+def test_christmas_never_leaves_the_home_dark() -> None:
+    """While one lamp changes its color in the dark, others shine, and red and green are both there most of the time."""
+    line = SPOTS[1:]
+    both = 0
+    for i in range(12 * 120):
+        walls = [[sum(led(look("Christmas", 1e6 + i / 12, z))[k] for z in spot) / len(spot) for k in (0, 1)] for spot in line]
+        assert sum(max(w[0], 2 * w[1]) > 90 for w in walls) >= 2, (i, walls)
+        both += any(w[0] > 80 for w in walls) and any(w[1] > 40 for w in walls)
+    assert both / (12 * 120) > 0.9
+
+
+@pytest.mark.parametrize("mode", render.MODES)
+def test_the_wall_moves(mode: str) -> None:
+    """The zones of a lamp mix on the wall. A lamp with zones has to move there about as much as one without."""
+
+    def change(spot: list[Zone]) -> float:
+        total, old = 0.0, None
+        for i in range(12 * 120):
+            lit = [led(look(mode, 1e6 + i / 12, z)) for z in spot]
+            wall = [sum(c[k] for c in lit) / len(spot) / 255 / BALANCE[k] for k in range(3)]
+            total += sum(abs(a - b) for a, b in zip(wall, old or wall))
+            old = wall
+        return total / 120
+
+    alone = change(SPOTS[4])
+    for spot in SPOTS[:4]:
+        assert change(spot) > 0.45 * alone, (mode, spot[0], change(spot), alone)
 
 
 def test_color_helpers() -> None:
@@ -126,7 +143,7 @@ def test_color_helpers() -> None:
     assert render.unlike(red, green) == 1 and render.unlike(red, red) < 1e-9
     assert max(render.melt(red, green, 0.5)) < 0.2  # opposite colors meet in the dark
     assert max(render.melt(red, (1.0, 0.1, 0.0), 0.5)) > 0.9
-    assert led((0.0, 0.0, 0.0)) == [0, 0, 0] and led(red) == [255, 0, 0] and led(green) == [0, 255, 0]
+    assert led((0.0, 0.0, 0.0)) == [0, 0, 0] and led(red) == [255, 0, 0] and led(green) == [0, 166, 0]
     assert led((1.0, 0.7, 0.0))[1] < 90  # gold needs only a little green
 
 

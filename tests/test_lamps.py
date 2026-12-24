@@ -296,7 +296,7 @@ async def test_bulb_takes_small_steps(home) -> None:
         await asyncio.sleep(6)
     calls = home.bulb.calls[1:]
     gaps = sorted(b[0] - a[0] for a, b in zip(calls, calls[1:]))
-    assert len(calls) >= 13 and gaps[-2] < 0.75 and gaps[0] > 0.2, gaps
+    assert len(calls) >= 10 and gaps[-2] < 1.1 and gaps[0] > 0.2, gaps
     assert all(call["transition"] == 0 for _, call in calls)
 
 

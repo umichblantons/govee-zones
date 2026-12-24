@@ -190,6 +190,7 @@ class Controller:
         if not lamp.address:
             raise HomeAssistantError(f"{eid} is not a Govee lamp with LAN control")
         lamp.paint = [tuple(v / 255 for v in c) for c in colors]
+        lamp.exact = True
         await self._begin(lamp)
         await asyncio.sleep(seconds)
         if self.lamps.get(eid) is lamp:
@@ -249,7 +250,6 @@ class Controller:
             alone=alone,
             mode=mode,
             level=level,
-            slow=device is None and self._habits(eid).slow,
             lit=state.state == STATE_ON,
             starting=True,
         )
@@ -395,11 +395,11 @@ class Controller:
             wait = habits.every
             state = self.hass.states.get(eid)
             if state and state.state != STATE_UNAVAILABLE and now >= lamp.held:
-                swap = next((i for i in range(1, len(seen)) if render.unlike(seen[i - 1][1], seen[i][1]) > 0.4), 0)
-                if sent and swap and not habits.slow and not lamp.sudden:
+                swap = next((i for i in range(1, len(seen)) if self._clash(seen[i - 1][1], seen[i][1])), 0)
+                if swap and not lamp.sudden:
                     if (left := seen[swap][0] - DARK) > 0:
                         wait = min(wait, left)  # be back in time
-                    else:
+                    elif sent:
                         sent = await self._swap(lamp, habits, sent, now + seen[swap][0])
                         continue
                 moment, color = max(seen[: 1 + round(wait / STEP)], key=lambda s: max(s[1])) if lamp.sudden else seen[0]
@@ -420,6 +420,11 @@ class Controller:
             except TimeoutError:
                 pass
 
+    @staticmethod
+    def _clash(a: render.RGB, b: render.RGB) -> bool:
+        """Opposite colors, one right after the other, and bright enough to see what is in between."""
+        return render.unlike(a, b) > 0.4 and min(max(a), max(b)) > 0.25
+
     def _ahead(self, lamp: Lamp, habits: Habits) -> list[tuple[float, render.RGB]]:
         """The next moments of a lamp, counted from when a command sent now can be seen."""
         now = clock() + habits.lag
@@ -438,11 +443,15 @@ class Controller:
         top = max(color)
         if top < 0.004:
             return [0, 0, 1], 1
-        r, g, b = (v / 255 for v in led(render.full(color)))
-        b = max(b, min(1.0, b + habits.cool * g * (1 - r)))
+        power = led(color)
+        r, g, b = (v / max(power) for v in led(render.full(color)))
+        if (low := min(r, g, b)) == 0:
+            b += habits.cool * g * (1 - r)
+            low = min(r, g, b)
+            r, g, b = r - low, g - low, b - low  # what is pure stays pure, or its white LEDs would join in
         most = max(r, g, b)
         rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
-        return rgb, max(1, min(100, round(top**habits.glow * lamp.level)))
+        return rgb, max(1, min(100, round((max(power) / 255) ** habits.glow * lamp.level)))
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:
         """Change to a very different color at a certain moment, in the dark. Left to itself, a bulb would go from red to green through a pale yellow."""
