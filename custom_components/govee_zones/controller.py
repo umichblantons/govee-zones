@@ -34,9 +34,10 @@ from homeassistant.util.color import (
 
 from . import protocol, render
 from .const import ALIVE, DOMAIN, FADE_IN, FADE_OUT, FADE_PICK, GONE, MODELS, SOURCE, WARM
-from .engine import SETTLE, Engine, Lamp, Speeds, clock
+from .engine import SETTLE, Engine, Lamp, Speeds, clock, led
 
 _LOGGER = logging.getLogger(__name__)
+AMBER = (1.0, 0.5, 0.0)  # a pure color to start from when a mode has none
 
 LIGHT = "light"
 # anything in a light command that sets a color of its own
@@ -247,9 +248,21 @@ class Controller:
             if lamp.zones:
                 self._before[eid] |= {"color": _color(state), "level": _percent(state)}
         old = self._before[eid]["level"] or lamp.level
+        start = self._warm(state, min(1.0, old / lamp.level))
+        if lamp.zones:
+            # A lamp with separate white LEDs keeps them lit under the zones when it comes from a white,
+            # and every color turns pale. A pure color switches them off; the zones then grow out of it.
+            pure = render.full(render.pure(max(lamp.look(clock()), key=max)))
+            if min(led(pure)) > 12 or max(pure) <= 0:
+                pure = AMBER
+            await self._light(eid, rgb_color=led(pure))
+            await asyncio.sleep(0.15)
+            if self.lamps.get(eid) is not lamp or lamp.leave:
+                return
+            start = render.dim(pure, min(1.0, old / lamp.level))
         # zones light up at the lamp's old brightness first, then the lamp's own
         # brightness goes to the mode's level in the same moment as the colors
-        lamp.mix = (clock(), FADE_IN, [self._warm(state, min(1.0, old / lamp.level))])
+        lamp.mix = (clock(), FADE_IN, [start])
         lamp.brighten = lamp.zones > 0
         self.engine.add(lamp)
         if lamp.zones:
@@ -279,6 +292,14 @@ class Controller:
             lamp.leave = (clock(), fade, goal)
             await asyncio.sleep(fade + 0.05)
             if not before["on"]:
+                if lamp.zones and before["color"] and level:
+                    # while nothing can be seen, put its own color back, so that it comes on in it the next time
+                    await self._light(eid, **_bright(1))
+                    self._drop(lamp)
+                    await asyncio.sleep(0.1)
+                    await self._light(eid, **before["color"])
+                    await asyncio.sleep(0.15)
+                    self.engine.send(lamp, protocol.brightness(round(level)))
                 await self._light_off(eid)
                 await asyncio.sleep(0.3)
             # the lamp's own brightness goes back in the same moment as the channel closes

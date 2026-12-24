@@ -17,6 +17,7 @@ class FakeLamp:
         self.armed, self.ready, self.frame = False, 0.0, None
         self.log: list[tuple] = []  # time, event, detail
         self.seen: list[tuple] = []  # time, on, armed, brightness, zones
+        self.pale = 0  # frames that shone on top of lit white LEDs
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._socket.bind((ip, 4003))
         self._socket.settimeout(0.1)
@@ -87,6 +88,7 @@ class FakeLamp:
             self.log.append((now, "frame while off", None))
         elif raw[3] == 0xB0 and self.armed and now >= self.ready:
             assert len(raw) == 7 + 3 * raw[5]
+            self.pale += self.kelvin > 0  # opening the channel does not switch the white LEDs off
             self.frame = [tuple(raw[6 + i * 3 : 9 + i * 3]) for i in range(raw[5])]
         elif raw[3] == 0xB0:
             self.log.append((now, "lost frame", None))

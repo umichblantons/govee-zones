@@ -113,6 +113,7 @@ async def test_play_and_release(home) -> None:
     await asyncio.sleep(3)
 
     for lamp, zones in ((corner, 7), (bars, 12), (lantern, 4)):
+        assert lamp.kelvin == 0 and lamp.pale == 0  # no white LEDs under the colors
         assert lamp.on and lamp.armed and lamp.brightness == 100
         assert len(lamp.frame) == zones and len(set(lamp.frame)) > 1
         assert "lost frame" not in names(lamp) and "frame while off" not in names(lamp)
@@ -135,7 +136,7 @@ async def test_play_and_release(home) -> None:
     for lamp in (corner, bars):
         assert lamp.on and not lamp.armed and lamp.brightness == 40 and lamp.kelvin == 3000
         assert names(lamp).count("turn") == 0
-    assert not lantern.on and not lantern.armed and lantern.kelvin == 3000
+    assert not lantern.on and not lantern.armed and lantern.kelvin == 3000 and lantern.brightness == 40
     assert hass.states.get("light.bulb").attributes["brightness"] == 102
     assert home.bulb.calls[-1][1]["hs_color"] == pytest.approx((30, 60), abs=1)
     count = len(corner.seen)
@@ -159,6 +160,7 @@ async def test_change_mode_without_a_break(home) -> None:
     await asyncio.sleep(1)
     assert corner.armed and "disarm" not in names(corner)
     await home.hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+    await asyncio.sleep(0.2)
     assert corner.brightness == 40 and corner.kelvin == 3000 and not corner.armed
 
 
