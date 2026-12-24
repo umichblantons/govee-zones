@@ -240,25 +240,28 @@ def pulse(x: float, z: Zone, plan: tuple, rise: float = 0.22) -> tuple[float, in
 # the modes -------------------------------------------------------------------
 # green at half the power of red, as in the classic holiday palettes: any brighter and it washes out to mint and drowns the red next to it
 _RED, _GREEN = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
-_CAROL = (one_by_one, in_turns, and_back, outward)
-CAROL = 3.6  # seconds in a bar
+CAROL = 3.6  # seconds that a lamp keeps a color
+_TRADE = 0.16  # how long after the lamps next to it every second lamp changes, in bars: while one half is dark, the other half shines
 
 
 def christmas(t: float, z: Zone) -> RGB:
-    """A wave of red runs through the home, then a wave of green. Then red and green lamps answer each other. Then waves run back through them,
-    and every lamp they pass takes the other color. Then red and green start in the middle of the home and run to both ends."""
+    """Like the lights on a tree: red, green, red, green along the home, and once in a bar all lamps trade colors. In between every lamp swells up and
+    calms down again. In a lamp with zones red runs in and swells one way, green the other way."""
 
-    def color(k: int) -> int:
-        way = _CAROL[k // BARS % 4]
-        return (rank(z) if way is in_turns else k + rank(z) if way is and_back else k) % 2
+    def way(k: int) -> float:
+        """How far along its lamp a zone is, for the color of bar k."""
+        return 0.5 if z.gap >= 1 else z.run if (k + rank(z)) % 2 == 0 else 1 - z.run
 
-    light, k, since, left = pulse(t / CAROL, z, _CAROL, 0.26)
-    here = 0.36 + 0.64 * light
-    if color(k - 1) != color(k):  # the color changes in the dark, at the front of the wave
-        here *= ease(since / 0.15)
-    if color(k + 1) != color(k):
-        here *= ease(left / 0.15)
-    return dim((_RED, _GREEN)[color(k)], max(0.03, here))
+    def start(k: int) -> float:
+        return k + _TRADE * (rank(z) % 2) + 0.14 * (way(k) - 0.5)
+
+    x = t / CAROL
+    k = floor(x) + 1
+    while start(k) > x:
+        k -= 1
+    p, left = x - start(k), start(k + 1) - x
+    swell = 0.68 + 0.32 * hill(way(k) - 1.7 * (x - k - _TRADE * (rank(z) % 2)) + 0.35, 0.55)
+    return dim((_RED, _GREEN)[(k + rank(z)) % 2], max(0.03, swell * ease(p / 0.12) * ease(left / 0.12)))
 
 
 _FIRE = rgb("ffb000", "ff8800", "ff5a00", "ff2800", "e01000")

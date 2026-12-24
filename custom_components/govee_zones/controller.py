@@ -15,6 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     EVENT_CALL_SERVICE,
+    EVENT_STATE_CHANGED,
     SERVICE_TOGGLE,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
@@ -25,7 +26,8 @@ from homeassistant.const import (
 from homeassistant.core import Context, Event, EventStateChangedData, HomeAssistant, ServiceCall, State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.target import TargetSelection, async_extract_referenced_entity_ids
 from homeassistant.util.color import (
     COLORS as COLOR_NAMES,
@@ -42,7 +44,6 @@ from .engine import SETTLE, Engine, Lamp, Speeds, clock, led
 _LOGGER = logging.getLogger(__name__)
 AMBER = (1.0, 0.5, 0.0)  # a pure color to start from when a mode has none
 STEP = 0.08  # seconds between two looks into the future of a bulb
-DARK = 0.3  # how long a bulb gets to go dark before it changes to a very different color
 
 LIGHT = "light"
 # anything in a light command that sets a color of its own
@@ -52,6 +53,15 @@ COLORS = {
 }
 
 
+LEVELS = {"brightness", "brightness_pct", "brightness_step", "brightness_step_pct", "profile", "white"}
+CALM = 3  # seconds a light has to stay as it is before that counts as its own color
+
+COLOR = {
+    vol.Exclusive("color_temp_kelvin", "color"): vol.All(vol.Coerce(int), vol.Range(min=1000, max=12000)),
+    vol.Exclusive("hs_color", "color"): vol.All(vol.ExactSequence((vol.All(vol.Coerce(float), vol.Range(0, 360)), vol.All(vol.Coerce(float), vol.Range(0, 100)))), vol.Coerce(tuple)),
+    vol.Exclusive("rgb_color", "color"): vol.All(vol.ExactSequence((cv.byte,) * 3), vol.Coerce(tuple)),
+}
+USUAL = vol.All(vol.Schema({vol.Required(ATTR_ENTITY_ID): cv.entity_ids, **COLOR}), cv.has_at_least_one_key("color_temp_kelvin", "hs_color", "rgb_color"))
 SPEED = vol.Schema({vol.Required("mode"): cv.string, vol.Required("speed"): vol.All(vol.Coerce(float), vol.Range(min=10, max=400))})
 
 
@@ -112,15 +122,26 @@ class Controller:
         self._mine = Context()  # tells our own light commands from everyone else's
         self._listeners: list[Callable[[], None]] = []
         self._unwatch: Callable[[], None] | None = None
+        self._store = Store(hass, 1, DOMAIN)
+        self._own: dict[str, dict[str, Any]] = {}  # the color and brightness every lamp has when nothing plays
+        self._wrong: dict[str, set[str]] = {}  # lamps that went out in the middle of a mode, and what of it they would come back with
+        self._calm: dict[str, Callable[[], None]] = {}
 
     async def start(self) -> None:
+        saved = await self._store.async_load() or {}
+        self._own, self._wrong = saved.get("own", {}), {eid: set(parts) for eid, parts in saved.get("wrong", {}).items()}
         self.engine.start()
         self.hass.services.async_register(DOMAIN, "speed", self._on_speed, SPEED)
+        self.hass.services.async_register(DOMAIN, "usual", self._on_usual, USUAL)
+        self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._on_light, event_filter=self._is_light))
         websocket_api.async_register_command(self.hass, _timing)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_command))
         self.entry.async_on_unload(async_track_time_interval(self.hass, self._on_time, ALIVE, name="Govee Zones"))
 
     def stop(self) -> None:
+        for cancel in self._calm.values():
+            cancel()
+        self._calm.clear()
         for task in [*self._tasks.values(), *self.leaving.values()]:
             task.cancel()
         self.lamps.clear()
@@ -158,6 +179,17 @@ class Controller:
         if call.data["mode"] not in render.MODES:
             raise ServiceValidationError(f"There is no mode {call.data['mode']}")
         self.speeds.set(call.data["mode"], call.data["speed"] / 100)
+
+    async def _on_usual(self, call: ServiceCall) -> None:
+        """Say which color a lamp has when nothing plays. It is not switched on for that: it has the color when it comes on the next time."""
+        color = {key: call.data[key] for key in ("color_temp_kelvin", "hs_color", "rgb_color") if key in call.data}
+        for eid in call.data[ATTR_ENTITY_ID]:
+            self._own[eid] = {"level": None} | self._own.get(eid, {}) | {"color": color}
+            if eid in self.lamps:
+                self._before[eid] = {"on": True, "level": None} | self._before.get(eid, {}) | {"color": color, "rgb": None}
+            elif self._off(eid):
+                self._wrong.setdefault(eid, set()).add("color")
+        self._save()
 
     async def play(self, eid: str, mode: str, along: list[float], alone: bool, level: float, zones: int | None = None) -> None:
         """Start a mode on a lamp, or adjust the one that is playing."""
@@ -260,7 +292,14 @@ class Controller:
         eid = lamp.entity_id
         state = self.hass.states.get(eid)
         was_on = lamp.lit
-        self._before[eid] = {"on": was_on, "color": _color(state), "level": _percent(state)}
+        own = self._own.get(eid)
+        if was_on and eid not in self._wrong:
+            own = {"color": _color(state), "level": _percent(state)}
+            if lamp.mode and own != self._own.get(eid):
+                self._own[eid] = dict(own)
+                self._save()
+        self._wrong.pop(eid, None)
+        self._before[eid] = {"on": was_on} | (own or {"color": {}, "level": None})
         self.lamps[eid] = lamp
         lamp.shown = lamp.look(clock())
         self._changed()
@@ -275,7 +314,7 @@ class Controller:
                 return
             state = self.hass.states.get(eid)
             if lamp.zones:
-                self._before[eid] |= {"color": _color(state), "level": _percent(state)}
+                self._before[eid] |= {key: self._before[eid][key] or value for key, value in (("color", _color(state)), ("level", _percent(state)))}
         old = self._before[eid]["level"] or lamp.level
         start = self._warm(state, min(1.0, old / lamp.level))
         if lamp.zones:
@@ -342,8 +381,13 @@ class Controller:
             if not lamp.address:
                 if before["on"]:
                     await self._light(eid, transition=fade, **before["color"], **(_bright(level) if level else {}))
-                else:
-                    await self._light_off(eid, transition=fade)
+                    return
+                if before["color"]:
+                    # its own color comes back before it goes out, or it would come on in a color of the mode the next time
+                    await self._light(eid, transition=fade if self._habits(eid).fade else 0, **before["color"], **_bright(level or lamp.level))
+                    await asyncio.sleep(fade)
+                await self._light_off(eid, transition=fade)
+                await self._until_off(eid)
                 return
             now = (_percent(state) or lamp.level) if lamp.zones else lamp.level
             if before["on"]:
@@ -398,9 +442,9 @@ class Controller:
             wait = max(habits.every, 0.5) if even else habits.every  # it may run all evening, and a bulb glides from step to step
             state = self.hass.states.get(eid)
             if state and state.state != STATE_UNAVAILABLE and now >= lamp.held:
-                swap = next((i for i in range(1, len(seen)) if self._clash(seen[i - 1][1], seen[i][1])), 0)
+                swap = next((i for i in range(1, len(seen)) if self._clash(seen[i - 1][1], seen[i][1], habits)), 0)
                 if swap and not lamp.sudden:
-                    if (left := seen[swap][0] - DARK) > 0:
+                    if (left := seen[swap][0] - habits.dark - habits.turn) > 0:
                         wait = min(wait, left)  # be back in time
                     elif sent:
                         sent = await self._swap(lamp, habits, sent, now + seen[swap][0])
@@ -424,14 +468,15 @@ class Controller:
                 pass
 
     @staticmethod
-    def _clash(a: render.RGB, b: render.RGB) -> bool:
-        """Opposite colors, one right after the other, and bright enough to see what is in between."""
-        return render.unlike(a, b) > 0.4 and min(max(a), max(b)) > 0.25
+    def _clash(a: render.RGB, b: render.RGB, habits: Habits) -> bool:
+        """Opposite colors, one right after the other, and bright enough to see what is in between. A bulb that takes its time to change its color
+        would still do so when the mode is bright again, so it needs help even where the mode goes dark by itself."""
+        return render.unlike(a, b) > 0.4 and min(max(a), max(b)) > (0.02 if habits.turn else 0.25)
 
     def _ahead(self, lamp: Lamp, habits: Habits) -> list[tuple[float, render.RGB]]:
         """The next moments of a lamp, counted from when a command sent now can be seen."""
         now = clock() + habits.lag
-        return [(i * STEP, lamp.look(now + i * STEP)[0]) for i in range(ceil((habits.every + DARK) / STEP) + 2)]
+        return [(i * STEP, lamp.look(now + i * STEP)[0]) for i in range(ceil((habits.every + habits.dark + habits.turn) / STEP) + 2)]
 
     def _until_beat(self, lamp: Lamp, habits: Habits, beat: float, wait: float) -> float:
         """How long to wait so that the next command shows on a beat, or halfway between two."""
@@ -453,24 +498,29 @@ class Controller:
             b += habits.cool * g * (1 - r)
             low = min(r, g, b)
             r, g, b = r - low, g - low, b - low  # what is pure stays pure, or its white LEDs would join in
-        lush = max(0.0, g - max(r, b)) / max(r, g, b)  # 1 for pure green, 0 where another color is as strong
-        if lush and not habits.warm:
+        if g > max(r, b) and not habits.warm:
             r = max(0.0, (r - 0.2) / 0.8)
         most = max(r, g, b)
+        # what is as bright to the eye as a small globe can take without looking white; white itself may be as bright as it likes
+        clear = 1 - (1 - min(1.0, habits.clear * most / (0.21 * r + 0.72 * g + 0.07 * b))) * (1 - min(r, g, b) / most)
         rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
         if lamp.mode in render.EVEN:
             return rgb, max(1, round(lamp.level))
-        return rgb, max(1, min(100, round((max(power) / 255) ** habits.glow * (1 - (1 - habits.green) * lush) * lamp.level)))
+        return rgb, max(1, min(100, round((max(power) / 255 * clear) ** habits.glow * lamp.level)))
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:
         """Change to a very different color at a certain moment, in the dark. Left to itself, a bulb would go from red to green through a pale yellow."""
         dark = max(1, round(0.06 * lamp.level))
         await self._light(lamp.entity_id, transition=0.2 if habits.fade else 0, **_bright(dark))
-        await asyncio.sleep(max(when - clock(), 0))
-        rgb, light = self._bulb(lamp, habits, max((c for _, c in self._ahead(lamp, habits)), key=max))
-        if habits.fade:
+        await asyncio.sleep(max(when - habits.turn - clock(), 0))
+        now = clock()
+        soon = [c for ahead, c in self._ahead(lamp, habits) if -STEP / 2 < now + ahead - when <= habits.every - STEP / 2]
+        rgb, light = self._bulb(lamp, habits, max(soon, key=max))
+        if habits.fade or habits.turn:
             await self._light(lamp.entity_id, rgb_color=rgb, transition=0, **_bright(dark))
-        await self._light(lamp.entity_id, rgb_color=rgb, transition=0.3 if habits.fade else 0, **_bright(light))
+            await asyncio.sleep(max(when - clock(), 0))
+        await self._light(lamp.entity_id, **({} if habits.turn else {"rgb_color": rgb}), transition=0.3 if habits.fade else 0, **_bright(light))
+        await asyncio.sleep(habits.every)  # by then the mode is out of the dark as well
         return rgb, light
 
     async def _set_level(self, lamp: Lamp, level: float) -> None:
@@ -517,6 +567,13 @@ class Controller:
             await asyncio.sleep(0.1)
         lamp.lit = True
 
+    async def _until_off(self, eid: str) -> None:
+        """Bulbs say a moment later that they are off, and who waits for the end of a mode wants to know how it ended."""
+        for _ in range(20):
+            if self._off(eid):
+                break
+            await asyncio.sleep(0.1)
+
     def _rgb(self, lamp: Lamp) -> list[int]:
         return [round(v * 255) for v in render.full(lamp.look(clock())[0])]
 
@@ -525,8 +582,9 @@ class Controller:
         rgb = None
         if isinstance(source, State):
             rgb = source.attributes.get("rgb_color")
-            if rgb:
-                self._before.setdefault(source.entity_id, {})["rgb"] = rgb
+            before = self._before.setdefault(source.entity_id, {})
+            if rgb and before.get("color") == _color(source):  # not if that is left over from another mode
+                before["rgb"] = rgb
         elif isinstance(source, tuple | list):
             rgb = source
         elif source:
@@ -551,23 +609,29 @@ class Controller:
         if not lamp.address:
             self._trace.append([round(clock(), 2), lamp.entity_id, "says", new.attributes.get("hs_color"), new.attributes.get("brightness")])
         if lamp.lit and new.state == STATE_OFF and not lamp.starting:
+            if lamp.mode and not lamp.leave and self._own.get(lamp.entity_id):
+                self._wrong[lamp.entity_id] = {"color", "level"}
+                self._save()
             self._drop(lamp)
 
     @callback
     def _on_command(self, event: Event) -> None:
         """Runs before the command reaches the lamp."""
-        if not self.lamps or event.context.id == self._mine.id or event.data.get("domain") != LIGHT:
+        if not (self.lamps or self._wrong) or event.context.id == self._mine.id or event.data.get("domain") != LIGHT:
             return
         service, data = event.data.get("service"), event.data.get("service_data") or {}
         if service not in (SERVICE_TURN_ON, SERVICE_TURN_OFF, SERVICE_TOGGLE):
             return
         if data.get(ATTR_ENTITY_ID) == "all":
-            hit = set(self.lamps)
+            hit = {*self.lamps, *self._wrong}
         else:
             found = async_extract_referenced_entity_ids(self.hass, TargetSelection(data))
-            hit = (found.referenced | found.indirectly_referenced) & set(self.lamps)
+            hit = (found.referenced | found.indirectly_referenced) & {*self.lamps, *self._wrong}
         for eid in hit:
-            lamp = self.lamps[eid]
+            if (lamp := self.lamps.get(eid)) is None:
+                if service != SERVICE_TURN_OFF:  # what someone asks for is right
+                    self._wrong[eid] -= ({"color"} if COLORS & data.keys() else set()) | ({"level"} if LEVELS & data.keys() else set())
+                continue
             if service != SERVICE_TURN_ON:
                 lamp.starting = False
                 lamp.held = clock() + 2  # not another frame, or the lamp could light up again
@@ -603,6 +667,53 @@ class Controller:
         await asyncio.sleep(0.2)  # by now Home Assistant knows the new brightness
         self._before[eid]["level"] = data.get("brightness_pct") or _percent(self.hass.states.get(eid))
         await self._end(lamp, FADE_PICK)
+
+    # what a lamp is like when nothing plays ---------------------------------------
+    def _save(self) -> None:
+        self._store.async_delay_save(lambda: {"own": self._own, "wrong": {eid: sorted(parts) for eid, parts in self._wrong.items()}}, 5)
+
+    @callback
+    def _is_light(self, data: dict[str, Any]) -> bool:
+        return data["entity_id"].startswith("light.") and (new := data["new_state"]) is not None and new.state == STATE_ON
+
+    @callback
+    def _on_light(self, event: Event) -> None:
+        """A light is on, or changed while it was."""
+        eid = event.data[ATTR_ENTITY_ID]
+        if eid in self.lamps or not (eid in self._own or (model := self._model(eid)) in HABITS or model in MODELS):
+            return
+        if eid in self._wrong:
+            if (old := event.data["old_state"]) is None or old.state != STATE_ON:
+                self._job(self._right(eid), f"right {eid}")
+            return
+        if cancel := self._calm.pop(eid, None):
+            cancel()
+
+        @callback
+        def learn(_now: Any) -> None:
+            self._calm.pop(eid, None)
+            state = self.hass.states.get(eid)
+            if eid in self.lamps or eid in self._wrong or state is None or state.state != STATE_ON:
+                return
+            own = {"color": _color(state), "level": _percent(state)}
+            if own != self._own.get(eid):
+                self._own[eid] = own
+                self._save()
+
+        self._calm[eid] = async_call_later(self.hass, CALM, learn)
+
+    async def _right(self, eid: str) -> None:
+        """A lamp comes on again after it went out in the middle of a mode: back to its own color, unless a mode or someone else has other plans."""
+        await asyncio.sleep(0.15)
+        if eid in self.lamps or eid not in self._wrong:
+            return
+        parts, own = self._wrong.pop(eid), self._own.get(eid) or {}
+        self._save()
+        data = dict(own.get("color") or {}) if "color" in parts else {}
+        if "level" in parts and own.get("level"):
+            data |= _bright(own["level"])
+        if data:
+            await self._light(eid, **data)
 
     @callback
     def _on_time(self, _now: Any) -> None:

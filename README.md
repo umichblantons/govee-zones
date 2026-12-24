@@ -4,7 +4,7 @@ Moving light for Home Assistant that paints every zone of a Govee lamp on its ow
 
 - **Local only.** It talks to the lamps on your own network. No Govee account, no cloud, no API key.
 - **Nothing changes for your lamps.** It runs beside the built-in [Govee lights local](https://www.home-assistant.io/integrations/govee_light_local) integration and uses the lamps that integration found. Names, entities, automations, scenes and Apple Home stay as they are.
-- **A beat.** Every mode has one steady pulse. Every lamp pulses once in a bar, in the same shape, and light needs the same time from each lamp to the next. What changes every four bars is the order: one after the other, in turns, back, or from the middle to both ends. Nothing is random, and a mode always starts with its first bar.
+- **A beat.** Every mode has one steady pulse. Every lamp pulses once in a bar, in the same shape, and light needs the same time from each lamp to the next. What changes every four bars is the order: one after the other, in turns, back, or from the middle to both ends. Christmas is different, like the lights on a tree: every lamp has the opposite color of the lamps next to it, and once in a bar they trade. Nothing is random, and a mode always starts with its first bar.
 - **Deep colors.** Made for LEDs in a room, not for a screen: no hidden white, green balanced against red, and opposite colors change places in the dark, so a wall never turns yellow between red and green. Bulbs that fade by themselves do the same.
 - **One room, one motion.** Tell it where each lamp stands and colors travel from lamp to lamp. Color bulbs of other makes join in, in small steps timed so that they keep up with the lamps. Bulbs with habits of their own are listed by model in `const.py` (`HABITS`). A Govee bulb that was added through Matter takes its colors directly once LAN Control is on in the Govee Home app.
 - **Keeps going.** The animation runs in its own thread, so a busy Home Assistant does not make the light stutter.
@@ -51,7 +51,8 @@ data:
 | --- | --- |
 | `govee_zones.play` | Starts a mode, or adjusts the one that is playing. Lamps in the same mode move together, even if they were started at different times. |
 | `govee_zones.speed` | Makes a mode run faster or slower, from 10 to 400 percent, without a jump. |
-| `govee_zones.release` | Fades lamps back to the color, brightness and on/off state they had before. |
+| `govee_zones.release` | Fades lamps back to the color, brightness and on/off state they had before. A lamp that was off takes its own color back before it goes out, and one that is switched off in the middle of a mode gets it back when it comes on again. |
+| `govee_zones.usual` | Says which color a lamp has when no mode plays, even while it is off. |
 | `govee_zones.paint` | Shows fixed colors for a while, to find out which zone is which. |
 
 `sensor.govee_zones_playing` says how many lamps are in a mode and, in its `lamps` attribute, which.

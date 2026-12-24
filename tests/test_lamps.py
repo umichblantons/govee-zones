@@ -380,16 +380,108 @@ async def test_timing(home, hass_ws_client) -> None:
     assert {what for _, _, what, *_ in trace} == {"told", "says"}
 
 
-def test_a_pale_bulb_gets_its_deepest_green() -> None:
-    """The green of a Govee bulb is paler than that of the lamps, and its globe looks white when it is too bright: no red in it, and less of it."""
-    controller, lamp = Controller.__new__(Controller), SimpleNamespace(level=100)
-    red, green = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
-    lamp.mode = "Christmas"
+def test_a_small_globe_never_washes_out() -> None:
+    """The globe of a small bulb looks white when its color is too bright for the eye. Green gets as bright as red looks, without any red in it."""
+    controller, lamp = Controller.__new__(Controller), SimpleNamespace(level=100, mode="Christmas")
     orb, other = HABITS["H6008"], Habits(every=0.25, fade=False, glow=0.8)
+    red, green, cyan, white = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0), (0.0, 1.0, 1.0), (1.0, 1.0, 1.0)
     assert controller._bulb(lamp, orb, green)[0] == [0, 255, 0] and controller._bulb(lamp, other, green)[0][0] > 20
-    assert controller._bulb(lamp, orb, green)[1] == pytest.approx(0.75 * controller._bulb(lamp, other, green)[1], abs=3)
-    for color in (red, (1.0, 0.5, 0.0), (0.2, 0.0, 1.0)):
+    assert 28 <= controller._bulb(lamp, orb, green)[1] <= 36 and controller._bulb(lamp, other, green)[1] > 55
+    assert controller._bulb(lamp, orb, cyan)[1] < 0.65 * controller._bulb(lamp, other, cyan)[1]
+    assert controller._bulb(lamp, orb, white)[1] > 0.6 * controller._bulb(lamp, other, white)[1]
+    for color in (red, (1.0, 0.4, 0.0), (0.2, 0.0, 1.0)):
         assert controller._bulb(lamp, orb, color) == controller._bulb(lamp, other, color)
+
+
+async def test_a_slow_bulb_changes_its_color_in_the_dark(home) -> None:
+    """One that needs half a second for a new color gets it while nothing can be seen, even where the mode goes dark by itself."""
+    with patch.object(home.entry.runtime_data, "_habits", lambda eid: HABITS["H6008"]):
+        await play(home, ["bulb"], "Christmas", along=[0.27])
+        await asyncio.sleep(10)
+    light, hue, calls = 0, None, []
+    for when, call in home.bulb.calls:
+        light, new = call.get("brightness", light), call.get("hs_color", (hue,))[0]
+        calls.append((when, new, light, new != hue))
+        hue = new
+    turns = [i for i, call in enumerate(calls) if call[3] and i > 1]
+    assert len(turns) >= 2, calls
+    for i in turns:
+        assert calls[i - 1][2] <= 20 and calls[i][2] <= 20, calls[i - 2 : i + 3]  # dark before, and dark with the new color
+        assert calls[i][0] - calls[i - 1][0] > 0.35 and calls[i + 1][0] - calls[i][0] > 0.2, calls[i - 2 : i + 3]
+        assert calls[i + 1][2] - 5 <= calls[i + 2][2] <= calls[i + 3][2] + 5, calls[i : i + 4]  # and then only brighter
+
+
+async def test_a_lamp_that_was_off_goes_out_in_its_own_color(home) -> None:
+    """Or it would come on red or green the next time."""
+    hass, bulb = home.hass, home.bulb
+    call = lambda service, **data: hass.services.async_call(LIGHT, service, {"entity_id": "light.bulb", **data}, blocking=True)
+    zones = home.entry.runtime_data
+    with patch.object(zones, "_model", lambda eid: "H6008" if eid == "light.bulb" else None):
+        await call("turn_on", hs_color=(28, 70), brightness=180)
+        await asyncio.sleep(3.3)  # long enough to count as its own color
+        await call("turn_off")
+        await play(home, ["bulb"], "Christmas")
+        await asyncio.sleep(3)
+        assert bulb.hs_color[0] != 28
+        await hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+        assert not bulb.is_on and hass.states.get("light.bulb").state == "off"  # off by the time the release is done
+        assert bulb.hs_color == pytest.approx((28, 70), abs=1) and abs(bulb.brightness - 180) < 4
+
+
+async def test_a_lamp_switched_off_in_a_mode_comes_back_in_its_own_color(home) -> None:
+    hass, bulb = home.hass, home.bulb
+    call = lambda service, **data: hass.services.async_call(LIGHT, service, {"entity_id": "light.bulb", **data}, blocking=True)
+    for data, hue, level in (({}, 30, 102), ({"brightness": 60}, 30, 60), ({"hs_color": (240, 100)}, 240, 102)):
+        await call("turn_on", hs_color=(30, 60), brightness=102)
+        await play(home, ["bulb"], "Christmas")
+        await asyncio.sleep(2.5)
+        await call("turn_off")
+        await asyncio.sleep(0.3)
+        assert hass.states.get("sensor.govee_zones_playing").state == "0" and bulb.hs_color[0] != 30
+        await call("turn_on", **data)  # what someone asks for is respected
+        await asyncio.sleep(0.4)
+        assert bulb.is_on and bulb.hs_color[0] == hue and abs(bulb.brightness - level) < 4, (data, bulb.hs_color, bulb.brightness)
+    # a mode that goes on when the lamp comes back is not disturbed
+    await play(home, ["bulb"], "Christmas")
+    await asyncio.sleep(2.5)
+    await call("turn_off")
+    await asyncio.sleep(0.3)
+    await call("turn_on")
+    await play(home, ["bulb"], "Christmas")
+    await asyncio.sleep(2.5)
+    assert hass.states.get("sensor.govee_zones_playing").state == "1" and bulb.hs_color[0] not in (30, 240)
+    await hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+    assert bulb.is_on and bulb.hs_color[0] == 240
+
+
+async def test_usual_color(home) -> None:
+    """A lamp that is off is not switched on, but has the color the next time. One in a mode goes back to it."""
+    hass, bulb, lantern = home.hass, home.bulb, home.lamps["lantern"]
+    usual = lambda who, **color: hass.services.async_call(DOMAIN, "usual", {"entity_id": home.ids[who], **color}, blocking=True)
+    await hass.services.async_call(LIGHT, "turn_off", {"entity_id": "light.bulb"}, blocking=True)
+    await usual("bulb", hs_color=[26.9, 66.9])
+    assert not bulb.is_on
+    await hass.services.async_call("homeassistant", "toggle", {"entity_id": "light.bulb"}, blocking=True) if hass.services.has_service("homeassistant", "toggle") else await hass.services.async_call(LIGHT, "toggle", {"entity_id": "light.bulb"}, blocking=True)
+    await asyncio.sleep(0.4)
+    assert bulb.is_on and bulb.hs_color == pytest.approx((26.9, 66.9)) and bulb.brightness == 102
+    # the lantern is off, plays, and goes out in the color it was given meanwhile
+    await play(home, ["lantern", "bulb"], "Christmas")
+    await asyncio.sleep(2)
+    await usual("lantern", color_temp_kelvin=3600)
+    await usual("bulb", hs_color=[40, 50])
+    await hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+    await asyncio.sleep(0.3)
+    assert not lantern.on and lantern.kelvin == 3600 and lantern.brightness == 40
+    assert bulb.is_on and bulb.hs_color == pytest.approx((40, 50)) and abs(bulb.brightness - 102) < 4
+
+
+async def test_colors_survive_a_restart(home, hass_storage) -> None:
+    zones = home.entry.runtime_data
+    await home.hass.services.async_call(DOMAIN, "usual", {"entity_id": "light.bulb", "rgb_color": [255, 160, 60]}, blocking=True)
+    await zones._store.async_save({"own": zones._own, "wrong": {"light.bulb": ["color"]}})
+    await home.hass.config_entries.async_reload(home.entry.entry_id)
+    again = home.entry.runtime_data
+    assert again is not zones and list(again._own["light.bulb"]["color"]["rgb_color"]) == [255, 160, 60] and again._wrong == {"light.bulb": {"color"}}
 
 
 async def test_bulb_dims_without_changing_color(home) -> None:

@@ -97,6 +97,28 @@
           "description": "100 is normal, 50 half and 200 double the speed. Modes that flash have a safe upper limit."
         }
       }
+    },
+    "usual": {
+      "name": "Set the usual color of a lamp",
+      "description": "Says which color a lamp has when no mode plays. It is not switched on for that: a lamp that is off has the color when it comes on the next time.",
+      "fields": {
+        "entity_id": {
+          "name": "Lamps",
+          "description": "Which lamps."
+        },
+        "color_temp_kelvin": {
+          "name": "Color temperature",
+          "description": "A white, in kelvin."
+        },
+        "hs_color": {
+          "name": "Hue and saturation",
+          "description": "Or a color as hue (0 to 360) and saturation (0 to 100)."
+        },
+        "rgb_color": {
+          "name": "RGB color",
+          "description": "Or a color as red, green and blue."
+        }
+      }
     }
   }
 }

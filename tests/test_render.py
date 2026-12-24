@@ -123,7 +123,27 @@ def test_christmas_never_leaves_the_home_dark() -> None:
         few += shining < 2
         both += any(w[0] > 80 for w in walls) and any(w[1] > 40 for w in walls)
     assert few / (12 * 120) < 0.05 and none / (12 * 120) < 0.015  # it holds its breath before it bursts
-    assert both / (12 * 120) > 0.45  # in two of the four parts a wave gives the whole home one color
+    assert both / (12 * 120) > 0.65  # the rest is the moment in which they trade
+
+
+def test_christmas_lamps_alternate_and_trade() -> None:
+    """Like the lights on a tree: neighbors have opposite colors, all of them trade once in a bar, and every lamp has each color for the same time."""
+    line = [SPOTS[1], SPOTS[4], SPOTS[5], SPOTS[3], SPOTS[2], SPOTS[6]]
+    seen = []
+    for i in range(400):
+        row = []
+        for spot in line:
+            lit = [look("Christmas", (1000 + i / 50) * render.CAROL, z) for z in spot]
+            red, green = sum(c[0] for c in lit if c[0] > c[1]), sum(c[1] for c in lit if c[1] > c[0])
+            row.append(0 if max(red, green) < 0.45 * len(spot) else 1 if red > green else -1)
+        seen.append(row)
+    clear = [row for row in seen if all(row)]
+    assert len(clear) > 0.55 * len(seen)
+    assert sum(all(a == -b for a, b in zip(row, row[1:])) for row in clear) > 0.95 * len(clear)
+    for lamp_colors in zip(*seen):
+        order = [c for c, old in zip(lamp_colors, (0, *lamp_colors)) if c and c != old]
+        assert len([1 for a, b in zip(order, order[1:]) if a == b]) == 0
+        assert abs(lamp_colors.count(1) - lamp_colors.count(-1)) < 0.05 * len(seen)
 
 
 @pytest.mark.parametrize("mode", render.MODES)

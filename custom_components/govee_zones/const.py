@@ -26,8 +26,10 @@ class Habits:
     glow: float = 1.0  # how much more steeply than its LEDs its light falls when it is dimmed
     gamma: float = 1.0  # how steeply its LEDs follow a color; 1: as steep as they are told
     cool: float = 0.0  # blue that its green needs to look like the green of the Govee lamps
-    green: float = 1.0  # how much of its power its green gets. A small bright globe looks white in the middle; with less light the color shows
+    clear: float = 1.0  # how bright, to the eye, a color can get before a small globe washes out to white. Red is a fifth as bright as white, green two thirds
     warm: bool = True  # its green may have a little red in it. Not if that green is pale already
+    dark: float = 0.3  # seconds it needs to go dark
+    turn: float = 0.0  # seconds it needs to change its color while it is dark. Without them it would be seen passing through yellow on its way from red to green
 
 
 # measured on camera, by the model in the device registry
@@ -35,7 +37,7 @@ HABITS = {
     # waits until a transition is over and only then changes, so it gets many small steps instead
     "Smart RGBTW Bulb": Habits(every=0.2, lag=0.25, fade=False, glow=0.9, gamma=2.2, cool=0.12),
     # glides for half a second by itself; with transition times it stacks them up and falls behind
-    "H6008": Habits(every=0.25, lag=0.3, fade=False, glow=0.8, green=0.75, warm=False),
+    "H6008": Habits(every=0.25, lag=0.3, fade=False, glow=0.8, clear=0.33, warm=False, dark=0.45, turn=0.3),
 }
 
 FADE_IN = 1.4  # seconds

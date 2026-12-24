@@ -18,6 +18,9 @@
     },
     "speed": {
       "service": "mdi:speedometer"
+    },
+    "usual": {
+      "service": "mdi:lightbulb-auto"
     }
   }
 }

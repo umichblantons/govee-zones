@@ -111,3 +111,25 @@ speed:
           min: 10
           max: 400
           unit_of_measurement: "%"
+usual:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: light
+    color_temp_kelvin:
+      selector:
+        color_temp:
+          unit: kelvin
+          min: 2000
+          max: 6500
+    hs_color:
+      example: "[30, 67]"
+      selector:
+        object:
+    rgb_color:
+      selector:
+        color_rgb:
