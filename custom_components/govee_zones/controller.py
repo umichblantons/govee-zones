@@ -331,7 +331,7 @@ class Controller:
         eid = lamp.entity_id
         before = self._before.get(eid) or {"on": True, "color": {}, "level": None}
         state = self.hass.states.get(eid)
-        level = before["level"]
+        level = lamp.level if before["level"] and lamp.mode in render.EVEN else before["level"]
         if task := self._tasks.pop(eid, None):
             task.cancel()
         goal = (0.0, 0.0, 0.0)
@@ -392,7 +392,8 @@ class Controller:
             lamp.nudge.clear()
             now = clock()
             seen = self._ahead(lamp, habits)
-            wait = habits.every
+            even = lamp.mode in render.EVEN
+            wait = max(habits.every, 0.5) if even else habits.every  # it may run all evening, and a bulb glides from step to step
             state = self.hass.states.get(eid)
             if state and state.state != STATE_UNAVAILABLE and now >= lamp.held:
                 swap = next((i for i in range(1, len(seen)) if self._clash(seen[i - 1][1], seen[i][1])), 0)
@@ -407,7 +408,7 @@ class Controller:
                 if sent is None or abs(light - sent[1]) > 1 or max(abs(a - b) for a, b in zip(rgb, sent[0])) > 3:
                     same = sent is not None and max(abs(a - b) for a, b in zip(rgb, sent[0])) <= 3
                     fade = FADE_IN * 0.7 if fresh else wait if habits.fade and not (lamp.sudden and light > sent[1] + 35) else 0
-                    await self._light(eid, **({} if same else {"rgb_color": rgb}), transition=round(fade, 1), **_bright(light))
+                    await self._light(eid, **({} if same else {"rgb_color": rgb}), transition=round(fade, 1), **({} if even and not fresh and sent[1] == light else _bright(light)))
                     sent = (sent[0] if same else rgb, light)
                     if fresh:
                         await self._until_on(lamp)
@@ -455,6 +456,8 @@ class Controller:
             r = max(0.0, (r - 0.2) / 0.8)
         most = max(r, g, b)
         rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
+        if lamp.mode in render.EVEN:
+            return rgb, max(1, round(lamp.level))
         return rgb, max(1, min(100, round((max(power) / 255) ** habits.glow * (1 - (1 - habits.green) * lush) * lamp.level)))
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:

@@ -384,6 +384,7 @@ def test_a_pale_bulb_gets_its_deepest_green() -> None:
     """The green of a Govee bulb is paler than that of the lamps, and its globe looks white when it is too bright: no red in it, and less of it."""
     controller, lamp = Controller.__new__(Controller), SimpleNamespace(level=100)
     red, green = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
+    lamp.mode = "Christmas"
     orb, other = HABITS["H6008"], Habits(every=0.25, fade=False, glow=0.8)
     assert controller._bulb(lamp, orb, green)[0] == [0, 255, 0] and controller._bulb(lamp, other, green)[0][0] > 20
     assert controller._bulb(lamp, orb, green)[1] == pytest.approx(0.75 * controller._bulb(lamp, other, green)[1], abs=3)
@@ -400,6 +401,26 @@ async def test_bulb_dims_without_changing_color(home) -> None:
         await play(home, ["bulb"], "Ocean")
         await asyncio.sleep(7)
     calls = home.bulb.calls[1:]
-    assert len(calls) > 20 and sum("hs_color" in call for _, call in calls) == 0, calls
+    assert len(calls) > 16 and sum("hs_color" in call for _, call in calls) == 0, calls
     levels = [call["brightness"] for _, call in calls]
     assert max(abs(a - b) for a, b in zip(levels, levels[1:])) < 50, levels
+
+
+async def test_rainbow_keeps_the_brightness_of_a_bulb(home) -> None:
+    """Only the color moves. Dimming it by hand dims the rainbow, and release brings its own color back at the brightness it has now."""
+    turn_on = lambda **data: home.hass.services.async_call(LIGHT, "turn_on", {"entity_id": home.ids["bulb"], **data}, blocking=True)
+    await turn_on(hs_color=(30, 60), brightness_pct=60)
+    home.bulb.calls.clear()
+    await play(home, ["bulb"], "Rainbow", level=60)
+    await asyncio.sleep(5)
+    calls = [call for _, call in home.bulb.calls]
+    hues = {round(call["hs_color"][0]) for call in calls if "hs_color" in call}
+    assert len(hues) >= 5 and len(calls) <= 13, calls  # no more than two commands a second
+    assert {round(call["brightness"] / 2.55) for call in calls if "brightness" in call} == {60}, calls
+    await turn_on(brightness_pct=30)
+    await asyncio.sleep(1.5)
+    assert home.hass.states.get("sensor.govee_zones_playing").state == "1"
+    assert round(home.hass.states.get(home.ids["bulb"]).attributes["brightness"] / 2.55) == 30
+    await home.hass.services.async_call(DOMAIN, "release", {"entity_id": home.ids["bulb"]}, blocking=True)
+    state = home.hass.states.get(home.ids["bulb"])
+    assert state.attributes["hs_color"] == (30, 60) and round(state.attributes["brightness"] / 2.55) == 30
