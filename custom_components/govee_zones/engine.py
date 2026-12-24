@@ -60,6 +60,11 @@ class Speeds:
     def of(self, mode: str) -> float:
         return self._modes.get(mode, (0.0, 0.0, 1.0))[2]
 
+    def begin(self, mode: str, lead: float) -> None:
+        """Start a mode with its first bar, so many seconds from now."""
+        speed = self.of(mode)
+        self._modes[mode] = (clock(), -lead * speed, speed)
+
     def set(self, mode: str, speed: float) -> None:
         speed = min(speed, render.FASTEST.get(mode, speed))
         if speed != self.of(mode):

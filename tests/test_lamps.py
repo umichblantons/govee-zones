@@ -287,7 +287,7 @@ async def test_bulb_swaps_opposite_colors_in_the_dark(home) -> None:
         assert len(swaps) >= 3, calls
         for a, b in swaps:
             assert a[2] <= 22 and 0.15 < b[0] - a[0] < 0.6, calls  # dark first
-            shown = (b[0] - EPOCH + habits.lag) % 1.5
+            shown = home.entry.runtime_data.speeds.at("Ocean", b[0] - EPOCH + habits.lag) % 1.5
             assert min(shown, 1.5 - shown) < 0.15, shown  # and in time with the other lamps
 
 
@@ -412,10 +412,10 @@ async def test_rainbow_keeps_the_brightness_of_a_bulb(home) -> None:
     await turn_on(hs_color=(30, 60), brightness_pct=60)
     home.bulb.calls.clear()
     await play(home, ["bulb"], "Rainbow", level=60)
-    await asyncio.sleep(5)
+    await asyncio.sleep(9)
     calls = [call for _, call in home.bulb.calls]
     hues = {round(call["hs_color"][0]) for call in calls if "hs_color" in call}
-    assert len(hues) >= 5 and len(calls) <= 13, calls  # no more than two commands a second
+    assert len(hues) >= 5 and len(calls) <= 21, calls  # no more than two commands a second
     assert {round(call["brightness"] / 2.55) for call in calls if "brightness" in call} == {60}, calls
     await turn_on(brightness_pct=30)
     await asyncio.sleep(1.5)
@@ -424,3 +424,13 @@ async def test_rainbow_keeps_the_brightness_of_a_bulb(home) -> None:
     await home.hass.services.async_call(DOMAIN, "release", {"entity_id": home.ids["bulb"]}, blocking=True)
     state = home.hass.states.get(home.ids["bulb"])
     assert state.attributes["hs_color"] == (30, 60) and round(state.attributes["brightness"] / 2.55) == 30
+
+
+async def test_a_mode_starts_with_its_first_bar(home) -> None:
+    """Whoever switches a mode on sees its beginning. A lamp that joins later does not start it again."""
+    speeds = home.entry.runtime_data.speeds
+    await play(home, ["corner"], "Ocean")
+    assert -1.6 < speeds.at("Ocean", clock()) < 0.5
+    await asyncio.sleep(2)
+    await play(home, ["lantern"], "Ocean")
+    assert speeds.at("Ocean", clock()) > 0.4

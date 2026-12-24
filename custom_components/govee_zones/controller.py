@@ -162,6 +162,8 @@ class Controller:
     async def play(self, eid: str, mode: str, along: list[float], alone: bool, level: float, zones: int | None = None) -> None:
         """Start a mode on a lamp, or adjust the one that is playing."""
         lamp = self.lamps.get(eid)
+        if not any(other.mode == mode and not other.leave for other in self.lamps.values()):
+            self.speeds.begin(mode, FADE_IN)
         if lamp and lamp.mode == mode and not lamp.leave:
             lamp.along, lamp.alone = tuple(along), alone
             lamp.shape()

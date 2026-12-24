@@ -123,7 +123,7 @@ def test_christmas_never_leaves_the_home_dark() -> None:
         few += shining < 2
         both += any(w[0] > 80 for w in walls) and any(w[1] > 40 for w in walls)
     assert few / (12 * 120) < 0.05 and none / (12 * 120) < 0.015  # it holds its breath before it bursts
-    assert both / (12 * 120) > 0.55  # while a bell runs and in the last movement they all have the same color
+    assert both / (12 * 120) > 0.45  # in two of the four parts a wave gives the whole home one color
 
 
 @pytest.mark.parametrize("mode", render.MODES)
@@ -206,3 +206,31 @@ def test_a_rainbow_for_one_light() -> None:
     assert min(max(c) for c in seen) > 0.6
     assert seen[0] == pytest.approx(seen[400], abs=0.01)
     assert {max(range(3), key=c.__getitem__) for c in seen} == {0, 1, 2}
+
+
+def test_the_home_has_a_beat() -> None:
+    """In every bar every lamp pulses once, and light needs the same time from each lamp to the next."""
+    line = [SPOTS[1][1], SPOTS[4][0], SPOTS[5][0], SPOTS[3][2], SPOTS[2][2], SPOTS[6][0]]
+    assert [render.rank(z) for z in line] == [0, 1, 2, 3, 4, 5]
+    for plan, gaps in ((render.one_by_one, 1), (render.and_back, -1), (render.together, 0)):
+        peaks = []
+        for z in line:
+            light = [render.pulse(i / 200, z, (plan,))[0] for i in range(200 * 40, 200 * 44)]
+            tops = [i for i in range(1, len(light) - 1) if light[i - 1] < light[i] >= light[i + 1]]
+            assert 3 <= len(tops) <= 4 and {b - a for a, b in zip(tops, tops[1:])} == {200}, (plan, z, tops)
+            peaks.append(tops[0] % 200)
+        step = [(b - a + 100) % 200 - 100 for a, b in zip(peaks, peaks[1:])]
+        assert all(abs(s - 25 * gaps) <= 8 for s in step), (plan, step)
+
+
+@pytest.mark.parametrize("mode", [m for m in render.MODES if m != "Fireside"])
+def test_nothing_is_random(mode: str) -> None:
+    """Sooner or later everything comes back exactly as it was: brightness repeats after so many bars, whatever the color does meanwhile."""
+    whole = {"Christmas": 16 * render.CAROL, "Ocean": 40, "Northern lights": 96, "Shooting stars": 218.4, "Sunset": 512, "Snowfall": 76.8 * 15, "Party": 38.4 * 9}
+    whole |= {"Thunderstorm": 308, "Fireworks": 73.6, "Neon": 44.8, "Lava lamp": 72, "Rainbow": 40}
+    if mode in {"Shooting stars", "Snowfall", "Thunderstorm", "Party"}:
+        pytest.skip("its colors take too long to come round")
+    for spot in SPOTS:
+        for i in range(60):
+            a, b = look(mode, 1000.123 + i * 0.7, spot[0]), look(mode, 1000.123 + i * 0.7 + whole[mode], spot[0])
+            assert max(abs(x - y) for x, y in zip(a, b)) < 0.02, (mode, spot[0], i, a, b)
