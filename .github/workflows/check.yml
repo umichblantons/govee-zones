@@ -12,7 +12,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - run: pip install pytest-homeassistant-custom-component govee-local-api
+      - run: |
+          pip install pytest-homeassistant-custom-component
+          home=$(python -c "import homeassistant, os; print(os.path.dirname(homeassistant.__file__))")
+          pip install -c "$home/package_constraints.txt" habluetooth bleak bleak-retry-connector
+          pip install "$(python -c "import json; print(json.load(open('$home/components/govee_light_local/manifest.json'))['requirements'][0])")"
       - run: pytest -q
   hassfest:
     runs-on: ubuntu-latest
