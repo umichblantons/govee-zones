@@ -9,8 +9,9 @@ TwinkleFox by Mark Kriegsman, and the slow effects of WLED):
 
     one field   the whole home is one long strip, and one pattern flows through it;
                 a lamp shows the piece of the pattern that is where it stands
-    waves       everything moves on slow sine waves that never start, stop or jump
-    two layers  colors flow slowly, and a swell of light runs through them faster
+    waves       everything moves on sine waves that never start, stop or jump
+    two layers  colors flow, and light runs through them faster
+    together    what happens to one lamp happens to all of them on the same beat
     wide        with four to seven zones a lamp can only show a part of a shape,
                 so a shape is as long as a lamp or longer
     rhythm      what happens now and then happens on a steady beat and always
@@ -38,9 +39,14 @@ class Zone:
     seed: float = 0.0  # a different number for every lamp and column
     side: int = 0  # -1 and 1 for the two columns of a pair
     route: float = 0.0  # when something that walks through the home gets here: 0 first, 1 last
+    home: float = 0.0  # where the middle of its lamp is along the open space
+    run: float = 0.5  # where it is in its own lamp, the way things travel: 0 first, 1 last
+    slow: bool = False  # the lamp needs seconds for every change
 
 
-ALONE = 0.24  # how long the route through a lamp on its own is
+ALONE = 0.7  # how long the route through a lamp on its own is
+TALL = 0.45  # and through any other tall lamp
+FLAT = 2.6  # how much more of the pattern a lamp that lies flat shows than its length would; else it is all one color
 
 
 def route(along: float, up: float, tall: bool, alone: bool, side: int) -> float:
@@ -50,8 +56,8 @@ def route(along: float, up: float, tall: bool, alone: bool, side: int) -> float:
     if alone:
         return ALONE * up
     if side:
-        return along - 0.1 + 0.16 * (up if side < 0 else 1 - up)
-    return along + 0.2 * up
+        return along - 0.2 + 0.35 * (up if side < 0 else 1 - up)
+    return along + TALL * up
 
 
 # building blocks ------------------------------------------------------------
@@ -177,35 +183,52 @@ def swell(z: Zone, t: float, seconds: float, waves: float, depth: float) -> floa
     return 1 - depth * (1 - wave(z.route * waves - t / seconds))
 
 
+def shade(z: Zone) -> float:
+    """Where a zone is on the way of the colors. Light moves all through a lamp, but its colors stay close, or they would mix to white on the wall."""
+    return z.home + 0.35 * (z.route - z.home)
+
+
 def sway(t: float, z: Zone, *layers: tuple[float, float, float, float]) -> float:
     """Several slow waves on top of each other, 0 to 1. Each one: share, waves in the home, seconds (negative runs the other way), shift."""
     return 0.5 + 0.5 * sum(share * sin(2 * pi * (z.route * waves - t / seconds + shift)) for share, waves, seconds, shift in layers)
 
 
+def walk(z: Zone) -> float:
+    """Seconds until something that runs through the home at a steady pace gets here: up a tall lamp, along the ones that lie flat, on to the next."""
+    return 0.9 * z.run if z.alone else 2.4 * z.along + (0.5 * z.run if z.tall else 0.0)
+
+
 # the modes -------------------------------------------------------------------
 _RED, _GREEN = rgb("ff0000", "00f030")
+CAROL = 4.4  # seconds between two changes
 
 
 def christmas(t: float, z: Zone) -> RGB:
-    """Waves of light roll through the home from lamp to lamp, one red, the next one green. A lamp rises, glows, sinks and comes back in the other color."""
-    x = t / 5 - z.route * 1.4
-    k = floor(x + 0.5)
-    return full((_RED, _GREEN)[k % 2], 0.14 + 0.86 * ease(1.25 * wave(x)))
+    """Red and green side by side, every lamp in the other color than its neighbors. A change runs through the home from lamp to lamp,
+    and they all trade places; twice in between a glow runs the same way."""
+    t -= walk(z)
+    place = round(5 * z.home)  # never both colors in one lamp for long: together they would light the wall yellow
+    glow = 0.6 + 0.4 * tail((t - 0.25) % (CAROL / 2), 0.22, 0.8)
+    if z.slow:  # sits out every other change
+        return full((_RED, _GREEN)[(floor(t / CAROL / 2) + place) % 2], glow)
+    k = floor(t / CAROL)
+    edge = min(t - k * CAROL, (k + 1) * CAROL - t)
+    return full((_RED, _GREEN)[(k + place) % 2], glow * (0.1 + 0.9 * ease(edge / 0.18)))
 
 
 _FIRE = rgb("ffb000", "ff8800", "ff5a00", "ff2800", "e01000")
 
 
 def fireside(t: float, z: Zone) -> RGB:
-    """One hearth for the whole home: it breathes slowly, flames lick up the tall lamps, and the others glow with them."""
-    breath = sway(t, z, (0.7, 0.7, 6.5, 0), (0.3, 1.3, 3.7, 0.3))
+    """One hearth for the whole home: it breathes, flames lick up the tall lamps, and the others flicker with them."""
+    breath = sway(t, z, (0.7, 0.8, 5, 0), (0.3, 1.6, 2.9, 0.3))
     place = 0.0 if z.tall else 9 * z.along  # neighbors in a lamp that lies flat flicker a little differently
-    lick = 0.65 * noise(t * 1.4, z.seed * 7 + 0.3 + place) + 0.35 * noise(t * 3.1, z.seed * 3 + 0.6 + place)
-    fire = 0.45 * breath + 0.55 * lick
+    lick = 0.6 * noise(t * 1.6, z.seed * 7 + 0.3 + place) + 0.4 * noise(t * 3.4, z.seed * 3 + 0.6 + place)
+    fire = 0.42 * breath + 0.58 * lick
     if not z.tall:
-        return full(ramp(_FIRE, 0.7 - 0.66 * fire), 0.42 + 0.58 * ease(1.15 * fire))
+        return full(ramp(_FIRE, 0.72 - 0.72 * fire), 0.36 + 0.64 * ease(1.2 * fire))
     heat = 1 - ease((z.up - 0.05 - 0.95 * fire) / 0.8 + 0.2)
-    return full(ramp(_FIRE, 0.92 * z.up + 0.18 * (0.5 - fire)), 0.36 + 0.64 * heat)
+    return full(ramp(_FIRE, 0.92 * z.up + 0.3 * (0.5 - fire)), (0.34 + 0.66 * heat) * (0.72 + 0.28 * ease(1.3 * fire)))
 
 
 _SEA = rgb("0010ff", "0050ff", "0098ff", "00e0f0", "00ffc0")
@@ -213,18 +236,18 @@ _SEA = rgb("0010ff", "0050ff", "0098ff", "00e0f0", "00ffc0")
 
 def ocean(t: float, z: Zone) -> RGB:
     """Three swells of different length roll through the home. Where they meet, the deep blue rises to turquoise."""
-    h = sway(t, z, (0.5, 1.1, 8, 0), (0.32, 1.9, 5, 0.2), (0.18, 0.8, -13, 0.5))
-    return full(ramp(_SEA, h), 0.3 + 0.7 * ease(1.1 * h))
+    h = sway(t, z, (0.52, 1.5, 5.5, 0), (0.32, 2.7, 3.6, 0.2), (0.16, 1.1, -9, 0.5))
+    return full(ramp(_SEA, 1.1 * h - 0.05), 0.26 + 0.74 * ease(1.15 * h))
 
 
 _AURORA = rgb("00ff40", "00ffa0", "00b0ff", "4030ff", "9010ff", "4030ff", "00b0ff", "00ffa0")
 
 
 def northern_lights(t: float, z: Zone) -> RGB:
-    """A curtain of light hangs through the whole home. Its color drifts from green over blue to violet and back, and wide folds of light wander along it."""
-    x = t / 64 - z.route * 0.6 + 0.05 * sin(t / 7 + z.route * 4)
-    fold = ease(sway(t, z, (0.62, 1.2, 10, 0), (0.38, 1.7, -7.3, 0.4)))
-    return dim(ring(_AURORA, x), 0.34 + 0.66 * fold)
+    """A curtain of light hangs through the whole home. Its color drifts from green over blue to violet and back, and folds of light wander along it."""
+    x = t / 36 - shade(z) * 0.8 + 0.06 * sin(t / 5 + z.route * 4)
+    fold = ease(1.15 * sway(t, z, (0.6, 1.9, 6.2, 0), (0.4, 3.1, -4.6, 0.4)))
+    return dim(ring(_AURORA, x), 0.3 + 0.7 * fold)
 
 
 _NIGHT = rgb("1808ff", "5000ff", "8000ff", "5000ff", "1808ff", "0040ff")
@@ -232,13 +255,13 @@ _STAR, _TRAIL = rgb("eef2ff", "0080ff")
 
 
 def shooting_stars(t: float, z: Zone) -> RGB:
-    """A calm night sky. Every seven seconds a star comes in at the window, falls through each tall lamp in turn and leaves at the door."""
-    sky = dim(ring(_NIGHT, t / 60 - z.route * 0.35), 0.38 + 0.16 * sway(t, z, (1, 1, 12, 0)))
-    age = t % 7 - 0.5 - (0.9 if z.alone else 2.6 * z.along)
+    """A calm night sky. Every five seconds a star comes in at the window, falls through each tall lamp in turn and leaves at the door."""
+    sky = dim(ring(_NIGHT, t / 40 - shade(z) * 0.45), 0.36 + 0.22 * sway(t, z, (1, 1.6, 7, 0)))
+    age = t % 5 - 0.4 - (0.6 if z.alone else 2.0 * z.along)
     if z.tall or z.gap < 1:  # down a tall lamp, along one that lies flat
         shine = tail(age - (0.55 * (1 - z.up) if z.tall else 0), 0.14 + 0.3 * z.gap, 0.5 + 0.5 * z.gap)
         return over(sky, full(mix(_TRAIL, _STAR, 1.7 * shine - 0.4), shine))
-    shine = 0.85 * tail(age, 0.6, 1.3)
+    shine = 0.9 * tail(age, 0.4, 1.1)
     return over(sky, full(_TRAIL, shine))
 
 
@@ -246,8 +269,8 @@ _DUSK = rgb("ffa800", "ff6c00", "ff2408", "ff0060", "c000f0", "ff0060", "ff2408"
 
 
 def sunset(t: float, z: Zone) -> RGB:
-    """The evening sky passes through the home in a minute and a half: gold, orange, red, rose, violet, and back."""
-    return dim(ring(_DUSK, z.route * 0.42 - t / 90), swell(z, t, 8, 1.2, 0.38))
+    """The evening sky passes through the home in a minute: gold, orange, red, rose, violet, and back."""
+    return dim(ring(_DUSK, shade(z) * 0.5 - t / 60), swell(z, t, 6, 1.7, 0.42))
 
 
 _ICE = rgb("0040ff", "0078ff", "00a0ff", "0078ff")
@@ -255,11 +278,11 @@ _SNOW = rgb("f2f6ff")[0]
 
 
 def snowfall(t: float, z: Zone) -> RGB:
-    """Soft white flakes float down the tall lamps, one after the other from lamp to lamp, over a slow drift of icy blue."""
-    ice = dim(ring(_ICE, t / 36 - z.route * 0.5), swell(z, t, 8, 1.0, 0.25) * 0.8)
-    x = t / 6 - (0 if z.alone else 1.2 * z.along)
+    """Soft white flakes float down the tall lamps, one after the other from lamp to lamp, over a drift of icy blue."""
+    ice = dim(ring(_ICE, t / 24 - shade(z) * 0.7), swell(z, t, 6, 1.6, 0.3) * 0.8)
+    x = t / 5 - (0 if z.alone else 1.2 * z.home)
     if not z.tall:
-        flake = wave(x - 0.5) ** 2
+        flake = wave(x - 0.5 - 0.3 * (z.run - 0.5)) ** 2
         return full(mix(full(ice), _SNOW, 0.6 * flake), max(ice) + (1 - max(ice)) * flake)
     flake = hill(z.up - 1.5 + 2 * (x - floor(x)), max(0.24, 0.85 * z.gap))
     return mix(ice, _SNOW, 0.9 * ease(1.2 * flake - 0.08))
@@ -271,7 +294,7 @@ BEAT = 0.6
 
 def party(t: float, z: Zone) -> RGB:
     """One rainbow races through the home, and every lamp pulses on the same beat."""
-    return dim(ring(_DISCO, z.route * 0.9 - t / 7), 0.6 + 0.4 * tail((t - 0.1 * z.route) % BEAT, 0.12, 0.3))
+    return dim(ring(_DISCO, shade(z) * 0.9 - t / 5), 0.58 + 0.42 * tail(t % BEAT, 0.12, 0.3))
 
 
 _CLOUD = rgb("1020ff", "5000ff", "1020ff", "0048ff")
@@ -279,20 +302,21 @@ _BOLT, _AFTER = rgb("eaf0ff", "7800ff")
 
 
 def thunderstorm(t: float, z: Zone) -> RGB:
-    """Dark clouds roll through the home. Every ten seconds or so lightning flickers twice through all lamps and leaves a violet glow."""
-    out = dim(ring(_CLOUD, t / 34 - z.route * 0.4), 0.26 + 0.34 * sway(t, z, (0.65, 1.1, 7, 0), (0.35, 1.8, -5, 0.3)))
-    k, age = floor(t / 10), t % 10
+    """Dark clouds roll through the home. Every eight seconds or so lightning flickers twice through all lamps and leaves a violet glow."""
+    out = dim(ring(_CLOUD, t / 22 - shade(z) * 0.6), 0.24 + 0.4 * sway(t, z, (0.65, 1.6, 5, 0), (0.35, 2.6, -3.6, 0.3)))
+    k, age = floor(t / 8), t % 8
     far = 0.2 if z.alone else abs(z.along - rand(k * 7.7 + 2))
-    age -= 2 + 4 * rand(k + 0.3) + 0.15 * far + (0.1 * (1 - z.up) if z.tall else 0)
+    age -= 1.2 + 3 * rand(k + 0.3) + 0.15 * far + (0.1 * (1 - z.up) if z.tall else 0)
     if age < 0:
         return out
     near = 1 - 0.35 * far
     flash = min(1.0, tail(age, 0.06, 0.2) + 0.95 * tail(age - 0.45, 0.06, 0.7))
-    return over(out, full(_BOLT, near * flash), full(_AFTER, 0.75 * near * tail(age - 0.45, 0.3, 2.2)))
+    return over(out, full(_BOLT, near * flash), full(_AFTER, 0.75 * near * tail(age - 0.45, 0.3, 2.0)))
 
 
 _SHELL = rgb("ff0010", "ff6000", "ffb000", "00ff40", "00b8ff", "3010ff", "a000ff", "ff0090")
 _FUSE, _DARK = rgb("ff9000", "1808ff")
+SHELL = 4.6  # seconds from one rocket to the next
 
 
 def _shell(age: float, k: int, z: Zone) -> RGB:
@@ -310,21 +334,21 @@ def _shell(age: float, k: int, z: Zone) -> RGB:
         if k % 2 and not z.tall and z.gap < 1:
             return full(_FUSE, 0.9 * hill(z.along - 0.48 - 0.4 * age / 1.2, 0.06))
         return (0.0, 0.0, 0.0)
-    return full(color, (1 - 0.3 * far) * tail(age - 1.3 - 1.1 * far - (0.35 * (1 - z.up) if z.tall else 0), 0.3, 2.0))
+    return full(color, (1 - 0.3 * far) * tail(age - 1.3 - 0.9 * far - (0.35 * (1 - z.up) if z.tall else 0), 0.3, 1.9))
 
 
 def fireworks(t: float, z: Zone) -> RGB:
-    """Every five and a half seconds a rocket climbs a tall lamp and bursts, and its color spreads through the home and fades."""
-    k, age = floor(t / 5.5), t % 5.5
-    return over(full(_DARK, 0.3), _shell(age, k, z), _shell(age + 5.5, k - 1, z))
+    """Every few seconds a rocket climbs a tall lamp and bursts, and its color spreads through the home and fades."""
+    k, age = floor(t / SHELL), t % SHELL
+    return over(full(_DARK, 0.3), _shell(age, k, z), _shell(age + SHELL, k - 1, z))
 
 
 _TUBE = rgb("ff0070", "c000ff", "4020ff", "00a0ff", "00f0ff", "00a0ff", "4020ff", "c000ff")
 
 
 def neon(t: float, z: Zone) -> RGB:
-    """One long neon tube through the home, from hot pink over violet and blue to cyan and back, always on the move."""
-    return dim(ring(_TUBE, z.route * 0.6 - t / 26), swell(z, t, 4.5, 1.5, 0.42))
+    """One long neon tube through the home, from hot pink over violet and blue to cyan and back, with light racing along it."""
+    return dim(ring(_TUBE, shade(z) * 0.75 - t / 17), swell(z, t, 3.2, 2.2, 0.45))
 
 
 _WAX = rgb("a000ff", "ff0080", "ff0820", "ff4000", "ff8c00")
@@ -332,8 +356,8 @@ _WAX = rgb("a000ff", "ff0080", "ff0820", "ff4000", "ff8c00")
 
 def lava_lamp(t: float, z: Zone) -> RGB:
     """Slow, heavy blobs of light rise through violet oil and glow from red to orange, lamp after lamp."""
-    h = ease(sway(t, z, (0.55, 1.5, 15, 0), (0.3, 2.3, 10, 0.35), (0.15, 0.7, -21, 0.6)))
-    return full(ramp(_WAX, h), 0.55 + 0.45 * h)
+    h = ease(sway(t, z, (0.55, 1.9, 10, 0), (0.3, 3.1, 6.8, 0.35), (0.15, 1.0, -14, 0.6)))
+    return full(ramp(_WAX, h), 0.5 + 0.5 * h)
 
 
 MODES = {
@@ -352,11 +376,8 @@ MODES = {
 }
 # only here may a bulb jump up in brightness; everywhere else it glides
 SUDDEN = {"Thunderstorm", "Fireworks"}
-# how long a bulb that fades by itself takes over each fade, in seconds; long fades look smoothest
-FADES = {
-    "Northern lights": 1.6, "Fireside": 0.8, "Ocean": 1.1, "Christmas": 0.85, "Shooting stars": 0.7, "Sunset": 2.0,
-    "Snowfall": 1.0, "Party": 0.6, "Thunderstorm": 0.5, "Fireworks": 0.5, "Neon": 1.1, "Lava lamp": 1.6,
-}
+# seconds in the mode between two looks at a bulb where the light has a beat, so that the bulb always catches the same moment of it
+BEATS = {"Party": BEAT}
 # faster than this, a mode would flash too often to be safe for everyone
 FASTEST = {"Party": 1.6, "Thunderstorm": 1.8, "Fireworks": 2.0}
 

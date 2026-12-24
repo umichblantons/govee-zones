@@ -1,9 +1,10 @@
 """Decides what plays where, and hands every lamp back the way it was."""
 
 import asyncio
+from collections import deque
 from collections.abc import Callable, Coroutine
 import logging
-from math import ceil, floor
+from math import ceil
 from time import monotonic
 from typing import Any
 
@@ -23,7 +24,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Context, Event, EventStateChangedData, HomeAssistant, ServiceCall, State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.target import TargetSelection, async_extract_referenced_entity_ids
 from homeassistant.util.color import (
@@ -35,11 +36,13 @@ from homeassistant.util.color import (
 )
 
 from . import protocol, render
-from .const import ALIVE, DOMAIN, FADE_IN, FADE_OUT, FADE_PICK, GONE, MODELS, SOURCE, WARM
+from .const import ALIVE, DOMAIN, FADE_IN, FADE_OUT, FADE_PICK, GONE, HABITS, MODELS, SOURCE, WARM, Habits
 from .engine import SETTLE, Engine, Lamp, Speeds, clock, led
 
 _LOGGER = logging.getLogger(__name__)
 AMBER = (1.0, 0.5, 0.0)  # a pure color to start from when a mode has none
+STEP = 0.08  # seconds between two looks into the future of a bulb
+DARK = 0.3  # how long a bulb gets to go dark before it changes to a very different color
 
 LIGHT = "light"
 # anything in a light command that sets a color of its own
@@ -97,6 +100,7 @@ class Controller:
         self.hass = hass
         self.entry = entry
         self._white: dict[str, str] = {}  # what became of the white LEDs when the last mode started
+        self._trace: deque[list] = deque(maxlen=900)  # what every bulb was told, and what it said
         self._took: dict[str, tuple[int, float, float]] = {}  # commands to each lamp: how many, seconds in all, longest
         self.engine = Engine()
         self.speeds = Speeds()
@@ -205,11 +209,27 @@ class Controller:
     def _device(self, eid: str) -> Any | None:
         """The built-in Govee integration's own object for a lamp."""
         entity = er.async_get(self.hass).async_get(eid)
-        if entity is None or entity.platform != SOURCE or not entity.config_entry_id:
+        if entity is None:
             return None
-        entry = self.hass.config_entries.async_get_entry(entity.config_entry_id)
-        found = getattr(getattr(entry, "runtime_data", None), "devices", None) or []
-        return next((d for d in found if d.fingerprint == entity.unique_id), None)
+        found = [
+            device
+            for entry in self.hass.config_entries.async_loaded_entries(SOURCE)
+            for device in getattr(entry.runtime_data, "devices", None) or []
+        ]
+        if entity.platform == SOURCE:
+            return next((d for d in found if d.fingerprint == entity.unique_id), None)
+        # added another way, through Matter for example: it can still take colors directly when it is the only one of its model
+        same = [d for d in found if d.sku == self._model(eid)]
+        return same[0] if len(same) == 1 else None
+
+    def _model(self, eid: str) -> str | None:
+        entity = er.async_get(self.hass).async_get(eid)
+        device = dr.async_get(self.hass).async_get(entity.device_id) if entity and entity.device_id else None
+        return device.model if device else None
+
+    def _habits(self, eid: str) -> Habits:
+        """How a bulb behaves. One that is not known is taken to fade the way it is told."""
+        return HABITS.get(self._model(eid) or "", Habits())
 
     def _lamp(self, eid: str, mode: str, along: list[float], alone: bool, level: float, zones: int | None) -> Lamp:
         state = self.hass.states.get(eid)
@@ -229,7 +249,9 @@ class Controller:
             alone=alone,
             mode=mode,
             level=level,
+            slow=device is None and self._habits(eid).slow,
             lit=state.state == STATE_ON,
+            starting=True,
         )
 
     async def _begin(self, lamp: Lamp) -> None:
@@ -272,7 +294,14 @@ class Controller:
         if lamp.zones:
             await asyncio.sleep(SETTLE + 0.25)
             if self.lamps.get(eid) is lamp and not lamp.leave:
+                behind = self._off(eid)
                 await self._light(eid, **_bright(lamp.level))  # so that Home Assistant knows, too
+                if behind:  # it switched the lamp on once more, and that closes the channel
+                    lamp.reopen = clock() + 0.3
+        lamp.starting = False
+
+    def _off(self, eid: str) -> bool:
+        return bool(state := self.hass.states.get(eid)) and state.state == STATE_OFF
 
     async def _no_white(self, lamp: Lamp, rgb: list[int]) -> None:
         """Bring a lamp into color, and do not go on before it says so. Some ignore what comes right after they are switched on."""
@@ -293,7 +322,7 @@ class Controller:
                 if attempt >= 4:
                     return
                 continue
-            if not getattr(device, "temperature_color", 0):
+            if not getattr(device, "temperature_color", 0) and not self._off(eid):
                 self._white[eid] = f"off after {attempt}"
                 return
             self._white[eid] = f"still on after {attempt}"
@@ -356,57 +385,75 @@ class Controller:
         self._changed()
 
     async def _drive(self, lamp: Lamp) -> None:
-        """Move a bulb that fades by itself: one long fade after another, each a little longer than the wait."""
-        eid = lamp.entity_id
-        fresh, sent, busy = True, None, None
+        """Move a bulb that is driven through Home Assistant: small steps, each as soon as the one before is done."""
+        eid, habits = lamp.entity_id, self._habits(lamp.entity_id)
+        fresh, sent = True, None
         while True:
-            beat = min(max(render.FADES[lamp.mode] / self.speeds.of(lamp.mode), 0.45), 3.0)
-            now = clock()
-            end = (floor(now / beat) + 1) * beat
-            if end - now < 0.25 * beat and not lamp.nudge.is_set():
-                end += beat
             lamp.nudge.clear()
-            color = lamp.look(end + 0.3)[0]
-            sudden = lamp.mode in render.SUDDEN
-            top = max(color)
-            rgb = [round(v / top * 255) for v in color] if top > 0.004 else [0, 0, 1]
-            light = max(1, min(100, round(top * lamp.level)))
-            news = sent is None or light != sent[1] or max(abs(a - b) for a, b in zip(rgb, sent[0])) > 2
-            available = (state := self.hass.states.get(eid)) and state.state != STATE_UNAVAILABLE
-            # never pile up commands on a bulb that is slow to answer
-            if news and available and now >= lamp.held and (busy is None or busy.done()):
-                fade = FADE_IN * 0.7 if fresh else 0.1 if sudden and light > sent[1] + 35 else round(beat * 1.15, 1)
-                if not fresh and render.unlike(rgb, sent[0]) > 0.4:
-                    job = self._turn(lamp, sent[0], rgb, light, now, end + 0.3)
-                else:
-                    job = self._light(eid, rgb_color=rgb, transition=fade, **_bright(light))
-                busy = self._job(job, f"fade {eid}")
-                sent = (rgb, light)
-                if fresh:
-                    await self._until_on(lamp)
-                    fresh = False
+            now = clock()
+            seen = self._ahead(lamp, habits)
+            wait = habits.every
+            state = self.hass.states.get(eid)
+            if state and state.state != STATE_UNAVAILABLE and now >= lamp.held:
+                swap = next((i for i in range(1, len(seen)) if render.unlike(seen[i - 1][1], seen[i][1]) > 0.4), 0)
+                if sent and swap and not habits.slow and not lamp.sudden:
+                    if (left := seen[swap][0] - DARK) > 0:
+                        wait = min(wait, left)  # be back in time
+                    else:
+                        sent = await self._swap(lamp, habits, sent, now + seen[swap][0])
+                        continue
+                moment, color = max(seen[: 1 + round(wait / STEP)], key=lambda s: max(s[1])) if lamp.sudden else seen[0]
+                rgb, light = self._bulb(lamp, habits, color)
+                if sent is None or abs(light - sent[1]) > 1 or max(abs(a - b) for a, b in zip(rgb, sent[0])) > 3:
+                    same = sent is not None and max(abs(a - b) for a, b in zip(rgb, sent[0])) <= 3
+                    fade = FADE_IN * 0.7 if fresh else wait if habits.fade and not (lamp.sudden and light > sent[1] + 35) else 0
+                    await self._light(eid, **({} if same else {"rgb_color": rgb}), transition=round(fade, 1), **_bright(light))
+                    sent = (sent[0] if same else rgb, light)
+                    if fresh:
+                        await self._until_on(lamp)
+                        lamp.starting = fresh = False
+            if beat := render.BEATS.get(lamp.mode):
+                wait = self._until_beat(lamp, habits, beat, wait)
             try:
-                async with asyncio.timeout(max(end - clock(), 0.05)):
+                async with asyncio.timeout(max(now + wait - clock(), 0.05)):
                     await lamp.nudge.wait()
             except TimeoutError:
                 pass
 
-    async def _turn(self, lamp: Lamp, old: list[int], new: list[int], light: int, now: float, end: float) -> None:
-        """Change to a very different color where the mode is darkest. Left to itself, a bulb would fade from red to green through a pale yellow."""
-        low, when = min(((max(lamp.look(now + (end - now) * i / 8)[0]), i / 8) for i in range(9)), default=(0.0, 0.5))
-        down = min(max(when, 0.25), 0.7) * (end - now) * 0.8
-        dark = max(1, min(8, light, round(low * lamp.level)))
-        up = max(end - now - down - 0.1, 0.25)
-        steps = (
-            ({"rgb_color": old, "transition": round(down, 1), **_bright(dark)}, down),
-            ({"rgb_color": new, "transition": 0}, 0.08),
-            ({"transition": round(up, 1), **_bright(light)}, 0),
-        )
-        for data, wait in steps:
-            if self.lamps.get(lamp.entity_id) is not lamp or lamp.leave:
-                return  # someone else took over, or the mode is ending
-            self._job(self._light(lamp.entity_id, **data), f"turn {lamp.entity_id}")
-            await asyncio.sleep(wait)
+    def _ahead(self, lamp: Lamp, habits: Habits) -> list[tuple[float, render.RGB]]:
+        """The next moments of a lamp, counted from when a command sent now can be seen."""
+        now = clock() + habits.lag
+        return [(i * STEP, lamp.look(now + i * STEP)[0]) for i in range(ceil((habits.every + DARK) / STEP) + 2)]
+
+    def _until_beat(self, lamp: Lamp, habits: Habits, beat: float, wait: float) -> float:
+        """How long to wait so that the next command shows on a beat, or halfway between two."""
+        speed = self.speeds.of(lamp.mode)
+        half = beat / 2 * (1 if beat / 2 / speed >= wait * 0.9 else 2)
+        shown = self.speeds.at(lamp.mode, clock() + habits.lag) - 0.12  # brightest a moment after the beat
+        left = (half - shown % half) / speed
+        return left if left > 0.1 else left + half / speed
+
+    def _bulb(self, lamp: Lamp, habits: Habits, color: render.RGB) -> tuple[list[int], int]:
+        """What to tell a bulb so that it looks like the Govee lamps next to it."""
+        top = max(color)
+        if top < 0.004:
+            return [0, 0, 1], 1
+        r, g, b = (v / 255 for v in led(render.full(color)))
+        b = max(b, min(1.0, b + habits.cool * g * (1 - r)))
+        most = max(r, g, b)
+        rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
+        return rgb, max(1, min(100, round(top**habits.glow * lamp.level)))
+
+    async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:
+        """Change to a very different color at a certain moment, in the dark. Left to itself, a bulb would go from red to green through a pale yellow."""
+        dark = max(1, round(0.06 * lamp.level))
+        await self._light(lamp.entity_id, transition=0.2 if habits.fade else 0, **_bright(dark))
+        await asyncio.sleep(max(when - clock(), 0))
+        rgb, light = self._bulb(lamp, habits, max((c for _, c in self._ahead(lamp, habits)), key=max))
+        if habits.fade:
+            await self._light(lamp.entity_id, rgb_color=rgb, transition=0, **_bright(dark))
+        await self._light(lamp.entity_id, rgb_color=rgb, transition=0.3 if habits.fade else 0, **_bright(light))
+        return rgb, light
 
     async def _set_level(self, lamp: Lamp, level: float) -> None:
         lamp.level = level
@@ -419,6 +466,8 @@ class Controller:
         return self.entry.async_create_background_task(self.hass, work, f"govee_zones {name}")
 
     async def _light(self, eid: str, **data: Any) -> None:
+        if (lamp := self.lamps.get(eid)) and not lamp.address:
+            self._trace.append([round(clock(), 2), eid, "told", data.get("rgb_color"), data.get("brightness"), data.get("transition")])
         await self._call(SERVICE_TURN_ON, eid, data)
 
     async def _light_off(self, eid: str, **data: Any) -> None:
@@ -434,10 +483,10 @@ class Controller:
         took = monotonic() - start
         self._took[eid] = (count + 1, total + took, max(worst, took))
 
-    def timing(self) -> dict[str, Any]:
+    def timing(self, trace: bool = False) -> dict[str, Any]:
         """How steadily everything ran since the last time someone asked."""
         took, self._took = self._took, {}
-        return {
+        return ({"trace": list(self._trace)} if trace else {}) | {
             "zones": self.engine.timing(),
             "white": dict(self._white),
             "commands": {eid: {"count": n, "average_ms": round(total / n * 1000), "worst_ms": round(worst * 1000)} for eid, (n, total, worst) in took.items()},
@@ -479,7 +528,11 @@ class Controller:
     def _on_state(self, event: Event[EventStateChangedData]) -> None:
         lamp = self.lamps.get(event.data[ATTR_ENTITY_ID])
         new = event.data["new_state"]
-        if lamp and lamp.lit and new and new.state == STATE_OFF:
+        if lamp is None or new is None:
+            return
+        if not lamp.address:
+            self._trace.append([round(clock(), 2), lamp.entity_id, "says", new.attributes.get("hs_color"), new.attributes.get("brightness")])
+        if lamp.lit and new.state == STATE_OFF and not lamp.starting:
             self._drop(lamp)
 
     @callback
@@ -498,6 +551,7 @@ class Controller:
         for eid in hit:
             lamp = self.lamps[eid]
             if service != SERVICE_TURN_ON:
+                lamp.starting = False
                 lamp.held = clock() + 2  # not another frame, or the lamp could light up again
             elif COLORS & data.keys():
                 self._picked(lamp, data)
@@ -549,9 +603,9 @@ class Controller:
                 self._drop(lamp)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "govee_zones/timing"})
+@websocket_api.websocket_command({vol.Required("type"): "govee_zones/timing", vol.Optional("trace", default=False): bool})
 @callback
 def _timing(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """Tell how steadily the light runs."""
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    connection.send_result(msg["id"], entries[0].runtime_data.timing() if entries else {})
+    connection.send_result(msg["id"], entries[0].runtime_data.timing(msg["trace"]) if entries else {})

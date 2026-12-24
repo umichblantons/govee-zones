@@ -1,12 +1,12 @@
 # Govee Zones
 
-Moving light for Home Assistant that paints every zone of a Govee lamp on its own, 20 to 25 times a second, and carries the same motion through the rest of your color lights.
+Moving light for Home Assistant that paints every zone of a Govee lamp on its own, 50 times a second, and carries the same motion through the rest of your color lights.
 
 - **Local only.** It talks to the lamps on your own network. No Govee account, no cloud, no API key.
 - **Nothing changes for your lamps.** It runs beside the built-in [Govee lights local](https://www.home-assistant.io/integrations/govee_light_local) integration and uses the lamps that integration found. Names, entities, automations, scenes and Apple Home stay as they are.
 - **One flowing pattern.** The whole home is one long strip. Slow waves of color and light run through it from lamp to lamp, without starts, stops or random events, after the ideas of the classic FastLED and WLED animations.
 - **Deep colors.** Made for LEDs in a room, not for a screen: no hidden white, green balanced against red, and opposite colors change places in the dark, so a wall never turns yellow between red and green. Bulbs that fade by themselves do the same.
-- **One room, one motion.** Tell it where each lamp stands and colors travel from lamp to lamp. Bulbs of other makes that can fade join in.
+- **One room, one motion.** Tell it where each lamp stands and colors travel from lamp to lamp. Color bulbs of other makes join in, in small steps timed so that they keep up with the lamps. Bulbs with habits of their own are listed by model in `const.py` (`HABITS`). A Govee bulb that was added through Matter takes its colors directly once LAN Control is on in the Govee Home app.
 - **Keeps going.** The animation runs in its own thread, so a busy Home Assistant does not make the light stutter.
 
 ## Modes

@@ -13,8 +13,8 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, setup_test_component_platform
 
 from custom_components.govee_zones import render
-from custom_components.govee_zones.const import DOMAIN
-from custom_components.govee_zones.engine import clock
+from custom_components.govee_zones.const import DOMAIN, Habits
+from custom_components.govee_zones.engine import EPOCH, clock
 
 ADAPTERS = [{"name": "lo", "index": 1, "enabled": True, "auto": True, "default": True, "ipv4": [{"address": "127.0.0.1", "network_prefix": 8}], "ipv6": []}]
 
@@ -119,7 +119,7 @@ async def test_play_and_release(home) -> None:
         assert "lost frame" not in names(lamp) and "frame while off" not in names(lamp)
         assert names(lamp).count("arm") == 1
         last = [t for t, *_ in lamp.seen if t > time.time() - 2]
-        assert 30 < len(last) < 60, len(last)
+        assert 85 < len(last) < 115, len(last)
         # no jump in what the eye sees: brightness times color, zone by zone
         seen = [(t, b, z) for t, on, armed, b, z in lamp.seen if on and z]
         light = [(t, b / 100 * sum(max(c) for c in z) / len(z)) for t, b, z in seen]
@@ -268,17 +268,67 @@ async def test_speed(home) -> None:
 
 async def test_bulb_swaps_opposite_colors_in_the_dark(home) -> None:
     """A bulb fades by itself; from red straight to green it would shine yellow on the way."""
-    with patch.dict(render.MODES, {"Ocean": lambda t, z: (1.0, 0.0, 0.0) if t % 4 < 2 else (0.0, 1.0, 0.0)}):
+    for habits in (Habits(), Habits(every=0.33, lag=0.4, fade=False)):
+        home.bulb.calls.clear()
+        with (
+            patch.dict(render.MODES, {"Ocean": lambda t, z: (1.0, 0.0, 0.0) if t % 3 < 1.5 else (0.0, 1.0, 0.0)}),
+            patch.object(home.entry.runtime_data, "_habits", lambda eid: habits),
+        ):
+            await play(home, ["bulb"], "Ocean")
+            await asyncio.sleep(6)
+            await home.hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+        calls, light, hue = [], 0, None
+        for when, call in home.bulb.calls:
+            light, hue = call.get("brightness", light), call.get("hs_color", (hue,))[0]
+            calls.append((when, hue, light))
+        swaps = [(a, b) for a, b in zip(calls[1:], calls[2:-1]) if abs(a[1] - b[1]) > 60]
+        assert len(swaps) >= 3, calls
+        for a, b in swaps:
+            assert a[2] <= 22 and 0.15 < b[0] - a[0] < 0.6, calls  # dark first
+            shown = (b[0] - EPOCH + habits.lag) % 1.5
+            assert min(shown, 1.5 - shown) < 0.15, shown  # and in time with the other lamps
+
+
+async def test_bulb_takes_small_steps(home) -> None:
+    """A bulb that jumps at the end of a transition gets steps so small and quick that it never stands still."""
+    with patch.object(home.entry.runtime_data, "_habits", lambda eid: Habits(every=0.33, fade=False)):
         await play(home, ["bulb"], "Ocean")
-        await asyncio.sleep(7)
-    calls, light = [], 0
-    for _, call in home.bulb.calls:
-        light = call.get("brightness", light)
-        if "hs_color" in call and call["hs_color"][1] > 95:
-            calls.append((call["hs_color"][0], light))
-    swaps = [(a, b) for a, b in zip(calls, calls[1:]) if abs(a[0] - b[0]) > 60]
-    assert len(swaps) >= 2, calls
-    assert all(a[1] <= 22 and b[1] <= 22 for a, b in swaps), calls
+        await asyncio.sleep(6)
+    calls = home.bulb.calls[1:]
+    gaps = sorted(b[0] - a[0] for a, b in zip(calls, calls[1:]))
+    assert len(calls) >= 13 and gaps[-2] < 0.75 and gaps[0] > 0.2, gaps
+    assert all(call["transition"] == 0 for _, call in calls)
+
+
+async def test_a_lamp_that_still_says_it_is_off(home) -> None:
+    """A real H1630 can answer with its old state right after it is switched on. That is not someone switching it off."""
+    lantern = home.lamps["lantern"]
+    lantern.stale = 0.7
+    await play(home, ["lantern"], "Christmas")
+    await asyncio.sleep(1.5)
+    assert home.hass.states.get("sensor.govee_zones_playing").state == "1"
+    assert lantern.on and lantern.armed and lantern.kelvin == 0 and lantern.pale == 0
+    count = len(lantern.seen)
+    await asyncio.sleep(0.5)
+    assert len(lantern.seen) - count > 15
+    # but someone who does so while it starts is heard
+    await home.hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+    lantern.stale = 0
+    start = asyncio.ensure_future(play(home, ["lantern"], "Christmas"))
+    await asyncio.sleep(0.15)
+    await home.hass.services.async_call(LIGHT, "turn_off", {"entity_id": home.ids["lantern"]}, blocking=True)
+    await start
+    await asyncio.sleep(1)
+    assert not lantern.on and home.hass.states.get("sensor.govee_zones_playing").state == "0"
+
+
+async def test_a_bulb_of_a_known_model_with_lan_control(home) -> None:
+    """A lamp added through Matter takes its colors directly as soon as it can be reached on the network."""
+    zones = home.entry.runtime_data
+    assert zones._device("light.bulb") is None
+    with patch.object(zones, "_model", lambda eid: "H1630" if eid == "light.bulb" else None):
+        assert zones._device("light.bulb").ip == "127.0.0.4"
+        assert zones._device(home.ids["corner"]).ip == "127.0.0.2"
 
 
 async def test_a_swap_stops_when_someone_takes_over(home) -> None:
@@ -308,7 +358,9 @@ async def test_bars_that_lie_flat(home) -> None:
     """Start and end of every bar: the pattern runs along them instead of up."""
     await home.hass.services.async_call(DOMAIN, "play", {"entity_id": home.ids["bars"], "mode": "Ocean", "along": [0.72, 0.86, 0.68, 0.52]}, blocking=True)
     stands = home.entry.runtime_data.lamps[home.ids["bars"]].stands
-    assert [round(z.route, 3) for z in stands] == [0.72, 0.748, 0.776, 0.804, 0.832, 0.86, 0.68, 0.648, 0.616, 0.584, 0.552, 0.52]
+    assert [round(z.along, 3) for z in stands] == [0.72, 0.748, 0.776, 0.804, 0.832, 0.86, 0.68, 0.648, 0.616, 0.584, 0.552, 0.52]
+    assert stands[0].run == 0 and stands[5].run == 1 and stands[6].run == 1 and stands[11].run == 0  # things travel one way through both
+    assert stands[0].route < stands[5].route and stands[6].route > stands[11].route
     assert not any(z.tall for z in stands)
 
 
@@ -320,4 +372,7 @@ async def test_timing(home, hass_ws_client) -> None:
     await client.send_json_auto_id({"type": "govee_zones/timing"})
     result = (await client.receive_json())["result"]
     assert result["zones"]["frames"] > 60 and result["zones"]["late"] < 10
-    assert result["commands"]["light.bulb"]["count"] >= 2
+    assert result["commands"]["light.bulb"]["count"] >= 2 and "trace" not in result
+    await client.send_json_auto_id({"type": "govee_zones/timing", "trace": True})
+    trace = (await client.receive_json())["result"]["trace"]
+    assert {what for _, _, what, *_ in trace} == {"told", "says"}

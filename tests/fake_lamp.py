@@ -18,6 +18,7 @@ class FakeLamp:
         self.log: list[tuple] = []  # time, event, detail
         self.seen: list[tuple] = []  # time, on, armed, brightness, zones
         self.deaf = 0.0  # seconds after being switched on in which it ignores colors, like a real H6076
+        self.stale = 0.0  # seconds after being switched on in which it still says that it is off, like a real H1630
         self.since = 0.0
         self.pale = 0  # frames that shone on top of lit white LEDs
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -56,7 +57,7 @@ class FakeLamp:
         if cmd == "devStatus":
             if not (self.silent and self.armed):
                 self.tell({"cmd": "devStatus", "data": {
-                    "onOff": int(self.on), "brightness": self.brightness,
+                    "onOff": int(self.on and now - self.since >= self.stale), "brightness": self.brightness,
                     "color": dict(zip("rgb", self.rgb)), "colorTemInKelvin": self.kelvin}})
             return
         if cmd == "razer":

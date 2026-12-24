@@ -19,7 +19,8 @@ _LOGGER = logging.getLogger(__name__)
 EPOCH = 1_766_000_000  # a recent moment, so the numbers stay small and exact
 SETTLE = 0.3  # a lamp needs a moment after the channel opens
 RENEW = 300.0  # opened again now and then, in case the lamp lost its power in between
-MANY, FEW, WHOLE = 0.04, 0.05, 0.1  # seconds between frames: up to 8 zones, more zones, one color
+ZONES, WHOLE = 0.02, 0.1  # seconds between frames: a lamp with zones, one with a single color
+# (Wi-Fi hands a dozing lamp its frames in bunches; the more there are, the more evenly it moves)
 
 GAMMA = 1.8  # an LED at half power looks much brighter than half; this makes fades look even
 HUE = 2.2  # the same for the balance between red, green and blue
@@ -76,8 +77,10 @@ class Lamp:
     mode: str = ""
     level: float = 100.0
     paint: list[Color] | None = None
+    slow: bool = False  # needs seconds for every change
 
     lit: bool = False
+    starting: bool = False  # what the lamp says about itself can still be from before it was switched on
     held: float = 0.0  # no frames until this moment
     shown: list[Color] = field(default_factory=list)
     mix: tuple[float, float, list[Color]] | None = None  # start, seconds, from
@@ -92,7 +95,7 @@ class Lamp:
     def __post_init__(self) -> None:
         self.seed = crc32(self.entity_id.encode()) % 89 / 9
         self.stands: list[render.Zone] = []
-        self.pause = WHOLE if not self.zones else MANY if self.zones <= 8 else FEW
+        self.pause = ZONES if self.zones else WHOLE
         self.shape()
 
     def shape(self) -> None:
@@ -107,7 +110,18 @@ class Lamp:
             if lies:
                 start, end = self.along[2 * column : 2 * column + 2]
                 place = start + (end - start) * (i - column * each) * gap
-                self.stands.append(render.Zone(along=place, route=place, gap=gap, seed=self.seed, side=(1 if column else -1) if self.columns == 2 else 0))
+                middle = (start + end) / 2
+                self.stands.append(
+                    render.Zone(
+                        along=place,
+                        gap=gap,
+                        seed=self.seed,
+                        side=(1 if column else -1) if self.columns == 2 else 0,
+                        route=middle + render.FLAT * (place - middle),
+                        home=middle,
+                        run=(i - column * each) * gap if end >= start else 1 - (i - column * each) * gap,
+                    )
+                )
                 continue
             along = self.along[min(column, len(self.along) - 1)]
             up = (i - column * each) * gap if each > 1 else 0.5
@@ -122,8 +136,15 @@ class Lamp:
                     seed=self.seed + column * 2.7,
                     side=side,
                     route=render.route(along, up, each > 1, self.alone, side),
+                    home=along,
+                    run=up,
+                    slow=self.slow,
                 )
             )
+
+    @property
+    def sudden(self) -> bool:
+        return self.mode in render.SUDDEN
 
     def look(self, now: float) -> list[Color]:
         """The color of every zone, without fades."""

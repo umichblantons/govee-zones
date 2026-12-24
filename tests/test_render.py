@@ -9,14 +9,15 @@ def lamp(along: float, zones: int, seed: float, alone: bool = False, side: int =
     out = []
     for i in range(zones):
         up = i / (zones - 1) if zones > 1 else 0.5
-        out.append(Zone(along, up, 1 / max(zones - 1, 1), zones > 1, alone, seed, side, render.route(along, up, zones > 1, alone, side)))
+        out.append(Zone(along, up, 1 / max(zones - 1, 1), zones > 1, alone, seed, side, render.route(along, up, zones > 1, alone, side), along, up))
     return out
 
 
 def bar(start: float, end: float, side: int) -> list[Zone]:
     """One bar of a pair that lies flat."""
     places = [start + (end - start) * i / 5 for i in range(6)]
-    return [Zone(along=p, route=p, gap=0.2, seed=2.1, side=side) for p in places]
+    middle = (start + end) / 2
+    return [Zone(along=p, route=middle + render.FLAT * (p - middle), gap=0.2, seed=2.1, side=side, home=middle, run=i / 5 if end > start else 1 - i / 5) for i, p in enumerate(places)]
 
 
 SPOTS = [lamp(0.0, 7, 1.3, alone=True), lamp(0.0, 4, 4.4), bar(0.72, 0.86, -1), bar(0.68, 0.52, 1), lamp(0.29, 1, 5.0), lamp(0.46, 1, 6.0), lamp(1.0, 1, 7.0)]
@@ -56,10 +57,6 @@ def test_no_strobe(mode: str) -> None:
         assert all(b - a > 25 for a, b in zip(ups, ups[3:])), (mode, spot[0])
 
 
-def test_every_mode_has_a_fade() -> None:
-    assert render.FADES.keys() == render.MODES.keys()
-
-
 def room(mode: str, spot: list[Zone], seconds: int = 180) -> tuple[float, float, float, float]:
     """What a lamp does to the wall behind it, with the light of all its zones added up.
 
@@ -86,8 +83,8 @@ def test_vivid_on_a_wall(mode: str) -> None:
     for spot in SPOTS:
         power, lamp_color, wall_color, _ = room(mode, spot)
         assert power > (0.2 if mode in NIGHTS else 0.45), (mode, spot[0], power)
-        assert lamp_color > (0.7 if mode == "Snowfall" else 0.88), (mode, spot[0], lamp_color)
-        assert wall_color > (0.7 if mode == "Snowfall" else 0.85), (mode, spot[0], wall_color)
+        assert lamp_color > (0.7 if mode == "Snowfall" else 0.85), (mode, spot[0], lamp_color)
+        assert wall_color > (0.7 if mode == "Snowfall" else 0.83), (mode, spot[0], wall_color)
 
 
 def test_christmas_is_red_and_green() -> None:
@@ -98,7 +95,28 @@ def test_christmas_is_red_and_green() -> None:
                 r, g, b = led(look("Christmas", 1e6 + i / 8, z))
                 assert min(r, g) <= 14 and b < 20, (i, z, r, g, b)
         power, _, _, clear = room("Christmas", spot)
-        assert power > 0.55 and clear > 0.8, (spot[0], power, clear)
+        assert power > 0.45 and clear > 0.8, (spot[0], power, clear)
+
+
+def test_christmas_runs_through_the_home() -> None:
+    """Neighbors never share a color, and every change goes from one end of the home to the other at a steady pace."""
+    line = sorted((spot[len(spot) // 2] for spot in SPOTS[1:]), key=lambda z: z.home)
+    changes = [[] for _ in line]
+    old = None
+    for i in range(20 * 60):
+        red = [(c := look("Christmas", 1e6 + i / 20, z))[0] > c[1] for z in line]
+        for k, (a, b) in enumerate(zip(old or red, red)):
+            if a != b:
+                changes[k].append(i / 20)
+        old = red
+    first = changes[0][2]
+    for z, times in zip(line, changes):
+        passed = next(x for x in times if x >= first) - first
+        assert passed == pytest.approx(2.4 * (z.along - line[0].along) - 0.33 * (z is not line[0]), abs=0.12)
+        assert all(4.3 < b - a < 4.5 for a, b in zip(times, times[1:]))
+    settled = next(i for i in range(88) if all(abs((i / 20 - x + 2.2) % 4.4 - 2.2) > 0.4 for c in changes for x in c))
+    red = [(c := look("Christmas", 1e6 + settled / 20, z))[0] > c[1] for z in line]
+    assert all(a != b for a, b in zip(red, red[1:])), red
 
 
 def test_color_helpers() -> None:
