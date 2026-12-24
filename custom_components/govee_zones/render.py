@@ -255,7 +255,7 @@ def snowfall(t: float, z: Zone) -> RGB:
     e = 0.85 * gust
     for i in range(2):
         x = t * (0.14 + 0.05 * i) + rand(z.seed + i * 5.3) * 7
-        e = max(e, (1 - 0.3 * i) * spot(z, 1.3 - 1.6 * (x - floor(x)), 0.17))
+        e = max(e, (1 - 0.3 * i) * spot(z, 1.2 + z.gap - (1.4 + 2 * z.gap) * (x - floor(x)), 0.17))
     return full(mix(ice, _SNOW, e), 0.45 + 0.55 * e)
 
 
