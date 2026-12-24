@@ -4,6 +4,7 @@ Moving light for Home Assistant that paints every zone of a Govee lamp on its ow
 
 - **Local only.** It talks to the lamps on your own network. No Govee account, no cloud, no API key.
 - **Nothing changes for your lamps.** It runs beside the built-in [Govee lights local](https://www.home-assistant.io/integrations/govee_light_local) integration and uses the lamps that integration found. Names, entities, automations, scenes and Apple Home stay as they are.
+- **Deep colors.** Made for LEDs in a room, not for a screen: no hidden white, green balanced against red, and opposite colors change places in the dark, so a wall never turns yellow between red and green. Bulbs that fade by themselves do the same.
 - **One room, one motion.** Tell it where each lamp stands and colors travel from lamp to lamp. Bulbs of other makes that can fade join in.
 - **Keeps going.** The animation runs in its own thread, so a busy Home Assistant does not make the light stutter.
 

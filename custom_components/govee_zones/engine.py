@@ -21,7 +21,9 @@ SETTLE = 0.3  # a lamp needs a moment after the channel opens
 RENEW = 300.0  # opened again now and then, in case the lamp lost its power in between
 MANY, FEW, WHOLE = 0.04, 0.05, 0.1  # seconds between frames: up to 8 zones, more zones, one color
 
-GAMMA = 2.0  # an LED at half power looks much brighter than half; this makes fades look even and colors deep
+GAMMA = 1.8  # an LED at half power looks much brighter than half; this makes fades look even
+HUE = 2.2  # the same for the balance between red, green and blue
+BALANCE = (1.0, 0.69, 0.94)  # green LEDs are much brighter than red ones; without this, gold comes out lemon and cyan nearly white
 
 type Color = tuple[float, float, float]
 
@@ -32,7 +34,12 @@ def clock() -> float:
 
 def led(color: Color) -> list[int]:
     """What an LED needs to look like this color."""
-    return [round(v**GAMMA * 255) for v in color]
+    top = max(color)
+    if top <= 0:
+        return [0, 0, 0]
+    parts = [(v / top) ** HUE * k for v, k in zip(color, BALANCE)]
+    light = top**GAMMA * 255 / max(parts)
+    return [round(v * light) for v in parts]
 
 
 class Speeds:

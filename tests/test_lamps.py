@@ -247,17 +247,41 @@ async def test_speed(home) -> None:
     """Every lamp in a mode follows its speed, and a change never makes the light jump."""
     corner = home.lamps["corner"]
     speeds = home.entry.runtime_data.speeds
-    await play(home, ["corner", "bulb"], "Neon")
+    await play(home, ["corner", "bulb"], "Ocean")
     await asyncio.sleep(1.8)
     corner.seen.clear()
     for speed in (300, 25, 100):
-        before = speeds.at("Neon", clock())
-        await home.hass.services.async_call(DOMAIN, "speed", {"mode": "Neon", "speed": speed}, blocking=True)
-        assert abs(speeds.at("Neon", clock()) - before) < 0.2
-        assert speeds.of("Neon") == speed / 100
+        before = speeds.at("Ocean", clock())
+        await home.hass.services.async_call(DOMAIN, "speed", {"mode": "Ocean", "speed": speed}, blocking=True)
+        assert abs(speeds.at("Ocean", clock()) - before) < 0.2
+        assert speeds.of("Ocean") == speed / 100
         await asyncio.sleep(0.8)
     frames = [z for _, _, _, _, z in corner.seen if z and len(z) == 7]
     jumps = [max(abs(a - b) for x, y in zip(f, g) for a, b in zip(x, y)) for f, g in zip(frames, frames[1:])]
-    assert max(jumps) < 60
+    assert max(jumps) < 120
     await home.hass.services.async_call(DOMAIN, "speed", {"mode": "Party", "speed": 400}, blocking=True)
     assert speeds.of("Party") == render.FASTEST["Party"]
+
+
+async def test_bulb_swaps_opposite_colors_in_the_dark(home) -> None:
+    """A bulb fades by itself; from red straight to green it would shine yellow on the way."""
+    with patch.dict(render.MODES, {"Ocean": lambda t, z: (1.0, 0.0, 0.0) if t % 4 < 2 else (0.0, 1.0, 0.0)}):
+        await play(home, ["bulb"], "Ocean")
+        await asyncio.sleep(7)
+    calls = [(c["hs_color"][0], c["brightness"]) for _, c in home.bulb.calls if c != "off" and "hs_color" in c and c["hs_color"][1] > 95]
+    swaps = [(a, b) for a, b in zip(calls, calls[1:]) if abs(a[0] - b[0]) > 60]
+    assert len(swaps) >= 2, calls
+    assert all(a[1] <= 5 and b[1] <= 5 for a, b in swaps), calls
+
+
+async def test_a_swap_stops_when_someone_takes_over(home) -> None:
+    """Nothing of a color change may arrive after someone has picked a color."""
+    red_green = {"Ocean": lambda t, z: (1.0, 0.0, 0.0) if t % 2 < 1 else (0.0, 1.0, 0.0)}
+    with patch.dict(render.MODES, red_green):
+        for pause in (1.6, 1.85, 2.1, 2.35):
+            await play(home, ["bulb"], "Ocean")
+            await asyncio.sleep(pause)
+            await home.hass.services.async_call(LIGHT, "turn_on", {"entity_id": "light.bulb", "rgb_color": [0, 0, 255], "brightness_pct": 55}, blocking=True)
+            calls = len(home.bulb.calls)
+            await asyncio.sleep(1.2)
+            assert len(home.bulb.calls) == calls and home.bulb.hs_color[0] == 240, home.bulb.calls[-4:]

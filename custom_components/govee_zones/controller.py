@@ -264,6 +264,8 @@ class Controller:
         level = before["level"]
         if task := self._tasks.pop(eid, None):
             task.cancel()
+        goal = (0.0, 0.0, 0.0)
+        lamp.leave = (clock(), fade, goal)  # from now on nothing else changes this lamp
         try:
             if not lamp.address:
                 if before["on"]:
@@ -271,7 +273,6 @@ class Controller:
                 else:
                     await self._light_off(eid, transition=fade)
                 return
-            goal = (0.0, 0.0, 0.0)
             now = (_percent(state) or lamp.level) if lamp.zones else lamp.level
             if before["on"]:
                 goal = self._warm(before.get("rgb") or before["color"], min(1.0, (level or now) / now))
@@ -326,7 +327,11 @@ class Controller:
             # never pile up commands on a bulb that is slow to answer
             if news and available and now >= lamp.held and (busy is None or busy.done()):
                 fade = FADE_IN * 0.7 if fresh else 0.1 if sudden and light > sent[1] + 35 else round(beat * 1.15, 1)
-                busy = self._job(self._light(eid, rgb_color=rgb, transition=fade, **_bright(light)), f"fade {eid}")
+                if not fresh and min(light, sent[1]) > 6 and render.unlike(rgb, sent[0]) > 0.4:
+                    job = self._swap(lamp, sent[0], rgb, light, 0.1 if sudden else min(beat * 0.6, 0.6))
+                else:
+                    job = self._light(eid, rgb_color=rgb, transition=fade, **_bright(light))
+                busy = self._job(job, f"fade {eid}")
                 sent = (rgb, light)
                 if fresh:
                     await self._until_on(lamp)
@@ -336,6 +341,14 @@ class Controller:
                     await lamp.nudge.wait()
             except TimeoutError:
                 pass
+
+    async def _swap(self, lamp: Lamp, old: list[int], new: list[int], light: int, seconds: float) -> None:
+        """Change to a very different color in the dark. Left to itself, a bulb would fade from red to green through a pale yellow."""
+        for rgb, fade, bright, wait in ((old, seconds, 1, seconds), (new, 0, 1, 0.1), (new, max(seconds, 0.3), light, 0)):
+            if self.lamps.get(lamp.entity_id) is not lamp or lamp.leave:
+                return  # someone else took over, or the mode is ending
+            await self._light(lamp.entity_id, rgb_color=rgb, transition=round(fade, 1), **_bright(bright))
+            await asyncio.sleep(wait)
 
     async def _set_level(self, lamp: Lamp, level: float) -> None:
         lamp.level = level

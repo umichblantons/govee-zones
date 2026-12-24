@@ -1,8 +1,8 @@
 import pytest
 
 from custom_components.govee_zones import render
+from custom_components.govee_zones.engine import BALANCE, led
 from custom_components.govee_zones.render import Zone, look
-
 
 
 def lamp(along: float, zones: int, seed: float, alone: bool = False, side: int = 0) -> list[Zone]:
@@ -25,7 +25,7 @@ def test_smooth_and_alive(mode: str) -> None:
         for i in range(25 * 160):
             now = [look(mode, 1e7 + i / 25, z) for z in spot]
             assert all(0 <= v <= 1 for c in now for v in c)
-            assert max(max(c) for c in now) > 0.05
+            assert max(max(c) for c in now) > 0.015
             if old:
                 biggest = max(biggest, *(abs(a - b) for c, d in zip(now, old) for a, b in zip(c, d)))
                 moved = max(moved, *(abs(a - b) for c, d in zip(now, first) for a, b in zip(c, d)))
@@ -54,13 +54,56 @@ def test_every_mode_has_a_fade() -> None:
     assert render.FADES.keys() == render.MODES.keys()
 
 
-def test_no_white_in_christmas() -> None:
-    """Red, green and gold stay deep colors on every lamp."""
+def room(mode: str, spot: list[Zone], seconds: int = 180) -> tuple[float, float, float, float]:
+    """What a lamp does to the wall behind it, with the light of all its zones added up.
+
+    Returns how much of its power it uses, how free of white the lamp and the
+    wall are, and how much one LED color stands out from the others on the wall.
+    """
+    power = lamp_color = wall_color = clear = 0.0
+    for i in range(4 * seconds):
+        lit = [[v / 255 / k for v, k in zip(led(look(mode, 1e6 + i / 4, z)), BALANCE)] for z in spot]
+        wall = sorted(sum(c[k] for c in lit) for k in range(3))
+        power += sum(max(c) for c in lit)
+        lamp_color += sum(max(c) - min(c) for c in lit)
+        wall_color += wall[2] - wall[0]
+        clear += wall[2] - wall[1]
+    return power / len(spot) / 4 / seconds, lamp_color / power, wall_color / power, clear / power
+
+
+NIGHTS = {"Shooting stars", "Thunderstorm", "Fireworks"}  # dark on purpose
+
+
+@pytest.mark.parametrize("mode", render.MODES)
+def test_vivid_on_a_wall(mode: str) -> None:
+    """Bright and deep colors, on the lamp and where its light mixes in the room."""
+    for spot in SPOTS:
+        power, lamp_color, wall_color, _ = room(mode, spot)
+        assert power > (0.2 if mode in NIGHTS else 0.45), (mode, spot[0], power)
+        assert lamp_color > (0.75 if mode == "Snowfall" else 0.88), (mode, spot[0], lamp_color)
+        assert wall_color > (0.75 if mode in {"Snowfall", "Fireworks"} else 0.82), (mode, spot[0], wall_color)
+
+
+def test_christmas_is_red_and_green() -> None:
+    """Never gold or white, and hardly ever red and green on one lamp, which would light the wall yellow."""
     for spot in SPOTS:
         for i in range(8 * 120):
             for z in spot:
-                c = look("Christmas", 1e7 + i / 8, z)
-                assert min(c) < 0.32 * max(c), (i, z, c)
+                r, g, b = led(look("Christmas", 1e6 + i / 8, z))
+                assert min(r, g) <= 4 and b < 20, (i, z, r, g, b)
+        power, _, _, clear = room("Christmas", spot)
+        assert power > 0.6 and clear > 0.8, (spot[0], power, clear)
+
+
+def test_color_helpers() -> None:
+    red, green, gold = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.7, 0.3)
+    assert render.pure(gold)[2] == 0 and max(render.pure(gold)) == 1  # the white is gone, the light stays
+    assert min(render.pure((1.0, 0.97, 0.95))) > 0.9  # white stays white
+    assert render.unlike(red, green) == 1 and render.unlike(red, red) < 1e-9
+    assert max(render.melt(red, green, 0.5)) < 0.2  # opposite colors meet in the dark
+    assert max(render.melt(red, (1.0, 0.1, 0.0), 0.5)) > 0.9
+    assert led((0.0, 0.0, 0.0)) == [0, 0, 0] and led(red) == [255, 0, 0] and led(green) == [0, 255, 0]
+    assert led((1.0, 0.7, 0.0))[1] < 90  # gold needs only a little green
 
 
 @pytest.mark.parametrize("mode", [m for m in render.MODES if m not in render.SUDDEN | {"Shooting stars", "Snowfall", "Party"}])
