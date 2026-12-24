@@ -201,15 +201,15 @@ _RED, _GREEN = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
 
 
 def christmas(t: float, z: Zone) -> RGB:
-    """Bands of red and green light drift through the home from the window to the door, with soft darkness between them. A lamp rises, glows,
-    sinks into the dark and comes back in the other color, while a ripple runs through the light."""
+    """Bands of red and green light drift through the home from the window to the door. A lamp swells, glows, sinks until it is almost dark
+    and swells again in the other color, always the next lamp a little later."""
     place = z.home + (0.2 * (z.run - 0.5) if z.alone else 0.07 * (z.run - 0.5) if z.tall else z.along - z.home)
-    x = t / 5.6 - 2.1 * place
+    x = t / 8.5 - 2.1 * place
     k = floor(x)
-    light = ease((1.7 if z.gap < 1 else 2.4) * sin(pi * (x - k)) ** 2)  # one zone alone needs less darkness than two colors in one lamp
-    light = 0.1 + 0.9 * light
-    ripple = 0.5 + 0.5 * sin(2 * pi * (t / 1.9 - z.home * 3 - 0.8 * z.run))
-    return dim((_RED, _GREEN)[k % 2], light * (0.72 + 0.28 * ripple))
+    swelling = ease(1.35 * sin(pi * (x - k)) ** 2)
+    glow = 0.5 + 0.5 * sin(2 * pi * (t / 5.2 - 1.5 * place))
+    ember = 0.04 + 0.13 * ease(min(x - k, k + 1 - x) / 0.08)  # what is left when it is darkest; it goes out for the moment in which the color changes
+    return dim((_RED, _GREEN)[k % 2], ember + (0.68 + 0.15 * glow) * swelling)
 
 
 _FIRE = rgb("ffb000", "ff8800", "ff5a00", "ff2800", "e01000")
@@ -217,9 +217,10 @@ _FIRE = rgb("ffb000", "ff8800", "ff5a00", "ff2800", "e01000")
 
 def fireside(t: float, z: Zone) -> RGB:
     """One hearth for the whole home: it breathes, flames lick up the tall lamps, and the others flicker with them."""
-    breath = sway(t, z, (0.7, 0.8, 5, 0), (0.3, 1.6, 2.9, 0.3))
+    breath = sway(t, z, (0.7, 0.8, 6.5, 0), (0.3, 1.6, 4, 0.3))
     place = 0.0 if z.tall else 9 * z.along  # neighbors in a lamp that lies flat flicker a little differently
-    lick = 0.6 * noise(t * 1.6, z.seed * 7 + 0.3 + place) + 0.4 * noise(t * 3.4, z.seed * 3 + 0.6 + place)
+    fast = 1.0 if z.tall or z.gap < 1 else 0.6  # a single bulb cannot follow every flicker
+    lick = 0.65 * noise(t * 1.3 * fast, z.seed * 7 + 0.3 + place) + 0.35 * noise(t * 2.7 * fast, z.seed * 3 + 0.6 + place)
     fire = 0.42 * breath + 0.58 * lick
     if not z.tall:
         return full(ramp(_FIRE, 0.72 - 0.72 * fire), 0.36 + 0.64 * ease(1.2 * fire))
@@ -232,7 +233,7 @@ _SEA = rgb("0010ff", "0050ff", "0098ff", "00e0f0", "00ffc0")
 
 def ocean(t: float, z: Zone) -> RGB:
     """Three swells of different length roll through the home. Where they meet, the deep blue rises to turquoise."""
-    h = sway(t, z, (0.52, 1.5, 5.5, 0), (0.32, 2.7, 3.6, 0.2), (0.16, 1.1, -9, 0.5))
+    h = sway(t, z, (0.56, 1.5, 7.5, 0), (0.3, 2.6, 5.2, 0.2), (0.14, 1.1, -12, 0.5))
     return full(ramp(_SEA, 1.1 * h - 0.05), 0.26 + 0.74 * ease(1.15 * h))
 
 
@@ -242,7 +243,7 @@ _AURORA = rgb("00ff40", "00ffa0", "00b0ff", "4030ff", "9010ff", "4030ff", "00b0f
 def northern_lights(t: float, z: Zone) -> RGB:
     """A curtain of light hangs through the whole home. Its color drifts from green over blue to violet and back, and folds of light wander along it."""
     x = t / 36 - shade(z) * 0.8 + 0.06 * sin(t / 5 + z.route * 4)
-    fold = ease(1.15 * sway(t, z, (0.6, 1.9, 6.2, 0), (0.4, 3.1, -4.6, 0.4)))
+    fold = ease(1.15 * sway(t, z, (0.62, 1.9, 8.5, 0), (0.38, 2.9, -6.6, 0.4)))
     return dim(ring(_AURORA, x), 0.3 + 0.7 * fold)
 
 
@@ -266,7 +267,7 @@ _DUSK = rgb("ffa800", "ff6c00", "ff2408", "ff0060", "c000f0", "ff0060", "ff2408"
 
 def sunset(t: float, z: Zone) -> RGB:
     """The evening sky passes through the home in a minute: gold, orange, red, rose, violet, and back."""
-    return dim(ring(_DUSK, shade(z) * 0.5 - t / 60), swell(z, t, 6, 1.7, 0.45))
+    return dim(ring(_DUSK, shade(z) * 0.5 - t / 60), swell(z, t, 8, 1.7, 0.42))
 
 
 _ICE = rgb("0040ff", "0078ff", "00a0ff", "0078ff")
@@ -275,7 +276,7 @@ _SNOW = rgb("f2f6ff")[0]
 
 def snowfall(t: float, z: Zone) -> RGB:
     """Soft white flakes float down the tall lamps, one after the other from lamp to lamp, over a drift of icy blue."""
-    ice = dim(ring(_ICE, t / 24 - shade(z) * 0.7), swell(z, t, 6, 1.6, 0.3) * 0.8)
+    ice = dim(ring(_ICE, t / 24 - shade(z) * 0.7), swell(z, t, 8, 1.6, 0.28) * 0.8)
     x = t / 5 - (0 if z.alone else 1.2 * z.home)
     if not z.tall:
         flake = wave(x - 0.5 - 0.3 * (z.run - 0.5)) ** 2
@@ -299,7 +300,7 @@ _BOLT, _AFTER = rgb("eaf0ff", "7800ff")
 
 def thunderstorm(t: float, z: Zone) -> RGB:
     """Dark clouds roll through the home. Every eight seconds or so lightning flickers twice through all lamps and leaves a violet glow."""
-    out = dim(ring(_CLOUD, t / 22 - shade(z) * 0.6), 0.24 + 0.4 * sway(t, z, (0.65, 1.6, 5, 0), (0.35, 2.6, -3.6, 0.3)))
+    out = dim(ring(_CLOUD, t / 22 - shade(z) * 0.6), 0.24 + 0.4 * sway(t, z, (0.65, 1.6, 6.5, 0), (0.35, 2.6, -4.8, 0.3)))
     k, age = floor(t / 8), t % 8
     far = 0.2 if z.alone else abs(z.along - rand(k * 7.7 + 2))
     age -= 1.2 + 3 * rand(k + 0.3) + 0.15 * far + (0.1 * (1 - z.up) if z.tall else 0)
@@ -344,7 +345,7 @@ _TUBE = rgb("ff0070", "c000ff", "4020ff", "00a0ff", "00f0ff", "00a0ff", "4020ff"
 
 def neon(t: float, z: Zone) -> RGB:
     """One long neon tube through the home, from hot pink over violet and blue to cyan and back, with light racing along it."""
-    return dim(ring(_TUBE, shade(z) * 0.75 - t / 17), swell(z, t, 3.2, 2.2, 0.45))
+    return dim(ring(_TUBE, shade(z) * 0.75 - t / 17), swell(z, t, 5, 2.0, 0.42))
 
 
 _WAX = rgb("a000ff", "ff0080", "ff0820", "ff4000", "ff8c00")
@@ -352,7 +353,7 @@ _WAX = rgb("a000ff", "ff0080", "ff0820", "ff4000", "ff8c00")
 
 def lava_lamp(t: float, z: Zone) -> RGB:
     """Slow, heavy blobs of light rise through violet oil and glow from red to orange, lamp after lamp."""
-    h = ease(sway(t, z, (0.55, 1.9, 10, 0), (0.3, 3.1, 6.8, 0.35), (0.15, 1.0, -14, 0.6)))
+    h = ease(sway(t, z, (0.57, 1.9, 12, 0), (0.29, 2.9, 8.5, 0.35), (0.14, 1.0, -17, 0.6)))
     return full(ramp(_WAX, h), 0.5 + 0.5 * h)
 
 

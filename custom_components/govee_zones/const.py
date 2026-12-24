@@ -31,9 +31,9 @@ class Habits:
 # measured on camera, by the model in the device registry
 HABITS = {
     # waits until a transition is over and only then changes, so it gets many small steps instead
-    "Smart RGBTW Bulb": Habits(every=0.25, lag=0.25, fade=False, glow=0.9, gamma=2.2, cool=0.12),
+    "Smart RGBTW Bulb": Habits(every=0.2, lag=0.25, fade=False, glow=0.9, gamma=2.2, cool=0.12),
     # glides for half a second by itself; with transition times it stacks them up and falls behind
-    "H6008": Habits(every=0.3, lag=0.3, fade=False, glow=0.8),
+    "H6008": Habits(every=0.25, lag=0.3, fade=False, glow=0.8),
 }
 
 FADE_IN = 1.4  # seconds

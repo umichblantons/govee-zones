@@ -444,7 +444,8 @@ class Controller:
         if top < 0.004:
             return [0, 0, 1], 1
         power = led(color)
-        r, g, b = (v / max(power) for v in led(render.full(color)))
+        whole = led(render.full(color))  # the same at any brightness, or a bulb would get a new color with every step
+        r, g, b = (v / max(whole) for v in whole)
         if (low := min(r, g, b)) == 0:
             b += habits.cool * g * (1 - r)
             low = min(r, g, b)

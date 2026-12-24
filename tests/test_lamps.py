@@ -376,3 +376,17 @@ async def test_timing(home, hass_ws_client) -> None:
     await client.send_json_auto_id({"type": "govee_zones/timing", "trace": True})
     trace = (await client.receive_json())["result"]["trace"]
     assert {what for _, _, what, *_ in trace} == {"told", "says"}
+
+
+async def test_bulb_dims_without_changing_color(home) -> None:
+    """A bulb gets a new color only when the color changes, not with every step of its brightness, and never a big step."""
+    with (
+        patch.dict(render.MODES, {"Ocean": lambda t, z: render.dim((0.26, 0.82, 0.0), 0.15 + 0.85 * render.wave(t / 6) ** 2)}),
+        patch.object(home.entry.runtime_data, "_habits", lambda eid: Habits(every=0.2, fade=False, gamma=2.2, cool=0.12)),
+    ):
+        await play(home, ["bulb"], "Ocean")
+        await asyncio.sleep(7)
+    calls = home.bulb.calls[1:]
+    assert len(calls) > 20 and sum("hs_color" in call for _, call in calls) == 0, calls
+    levels = [call["brightness"] for _, call in calls]
+    assert max(abs(a - b) for a, b in zip(levels, levels[1:])) < 50, levels
