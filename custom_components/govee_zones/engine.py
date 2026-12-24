@@ -139,7 +139,7 @@ class Lamp:
                     alone=self.alone,
                     seed=self.seed + column * 2.7,
                     side=side,
-                    route=render.route(along, up, each > 1, self.alone, side),
+                    route=render.route(along, up, each > 1, side),
                     home=along,
                     run=up,
                 )

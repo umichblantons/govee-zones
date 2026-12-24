@@ -450,9 +450,12 @@ class Controller:
             b += habits.cool * g * (1 - r)
             low = min(r, g, b)
             r, g, b = r - low, g - low, b - low  # what is pure stays pure, or its white LEDs would join in
+        lush = max(0.0, g - max(r, b)) / max(r, g, b)  # 1 for pure green, 0 where another color is as strong
+        if lush and not habits.warm:
+            r = max(0.0, (r - 0.2) / 0.8)
         most = max(r, g, b)
         rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
-        return rgb, max(1, min(100, round((max(power) / 255) ** habits.glow * lamp.level)))
+        return rgb, max(1, min(100, round((max(power) / 255) ** habits.glow * (1 - (1 - habits.green) * lush) * lamp.level)))
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:
         """Change to a very different color at a certain moment, in the dark. Left to itself, a bulb would go from red to green through a pale yellow."""

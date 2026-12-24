@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fake_lamp import FakeLamp
@@ -13,7 +14,8 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, setup_test_component_platform
 
 from custom_components.govee_zones import render
-from custom_components.govee_zones.const import DOMAIN, Habits
+from custom_components.govee_zones.const import DOMAIN, HABITS, Habits
+from custom_components.govee_zones.controller import Controller
 from custom_components.govee_zones.engine import EPOCH, clock
 
 ADAPTERS = [{"name": "lo", "index": 1, "enabled": True, "auto": True, "default": True, "ipv4": [{"address": "127.0.0.1", "network_prefix": 8}], "ipv6": []}]
@@ -376,6 +378,17 @@ async def test_timing(home, hass_ws_client) -> None:
     await client.send_json_auto_id({"type": "govee_zones/timing", "trace": True})
     trace = (await client.receive_json())["result"]["trace"]
     assert {what for _, _, what, *_ in trace} == {"told", "says"}
+
+
+def test_a_pale_bulb_gets_its_deepest_green() -> None:
+    """The green of a Govee bulb is paler than that of the lamps, and its globe looks white when it is too bright: no red in it, and less of it."""
+    controller, lamp = Controller.__new__(Controller), SimpleNamespace(level=100)
+    red, green = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
+    orb, other = HABITS["H6008"], Habits(every=0.25, fade=False, glow=0.8)
+    assert controller._bulb(lamp, orb, green)[0] == [0, 255, 0] and controller._bulb(lamp, other, green)[0][0] > 20
+    assert controller._bulb(lamp, orb, green)[1] == pytest.approx(0.75 * controller._bulb(lamp, other, green)[1], abs=3)
+    for color in (red, (1.0, 0.5, 0.0), (0.2, 0.0, 1.0)):
+        assert controller._bulb(lamp, orb, color) == controller._bulb(lamp, other, color)
 
 
 async def test_bulb_dims_without_changing_color(home) -> None:

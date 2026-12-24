@@ -4,7 +4,7 @@ Moving light for Home Assistant that paints every zone of a Govee lamp on its ow
 
 - **Local only.** It talks to the lamps on your own network. No Govee account, no cloud, no API key.
 - **Nothing changes for your lamps.** It runs beside the built-in [Govee lights local](https://www.home-assistant.io/integrations/govee_light_local) integration and uses the lamps that integration found. Names, entities, automations, scenes and Apple Home stay as they are.
-- **One flowing pattern.** The whole home is one long strip. Slow waves of color and light run through it from lamp to lamp, without starts, stops or random events, after the ideas of the classic FastLED and WLED animations.
+- **Shows, not loops.** The whole home is one long strip. Waves of color run through it, light blooms from lamp to lamp and fades slowly, lamps sparkle, and movements take turns, after the ideas of the classic FastLED and WLED animations and of light shows.
 - **Deep colors.** Made for LEDs in a room, not for a screen: no hidden white, green balanced against red, and opposite colors change places in the dark, so a wall never turns yellow between red and green. Bulbs that fade by themselves do the same.
 - **One room, one motion.** Tell it where each lamp stands and colors travel from lamp to lamp. Color bulbs of other makes join in, in small steps timed so that they keep up with the lamps. Bulbs with habits of their own are listed by model in `const.py` (`HABITS`). A Govee bulb that was added through Matter takes its colors directly once LAN Control is on in the Govee Home app.
 - **Keeps going.** The animation runs in its own thread, so a busy Home Assistant does not make the light stutter.
@@ -13,7 +13,8 @@ Moving light for Home Assistant that paints every zone of a Govee lamp on its ow
 
 Northern lights, Fireside, Ocean, Christmas, Shooting stars, Sunset, Snowfall, Party, Thunderstorm, Fireworks, Neon, Lava lamp.
 
-Every mode is one scene for the whole home: light walks from lamp to lamp in the order of their positions, up a tall lamp and on to the next, up the first bar of a pair and down the second. Lamps that lie flat, like light bars under a cabinet, take the start and the end of every bar (`along: [0.72, 0.86, 0.68, 0.52]`), and the light runs along them. A lamp in a room of its own plays along by itself.
+Every mode is one scene for the whole home: light walks from lamp to lamp in the order of their positions, up a tall lamp and on to the next, up the first bar of a pair and down the second. Lamps that lie flat, like light bars under a cabinet, take the start and the end of every bar (`along: [0.72, 0.86, 0.68, 0.52]`), and the light runs along them. 
+A tall lamp in a room of its own (`alone: true`) starts and stops with the others but performs its own version of the mode, made for a single column of zones: a fire that burns up from the floor, surf that washes up the lamp, an ornament that drops and bounces, meteors, a level meter, rockets, wax that rises and sinks. For a lamp with zones, `SOLO` in `render.py` holds them.
 
 Thunderstorm, Fireworks and Party contain flashes, never more than three in a second, at any speed.
 
