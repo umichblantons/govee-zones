@@ -83,6 +83,20 @@
           "description": "How many zones to paint, if different from the known number."
         }
       }
+    },
+    "speed": {
+      "name": "Set the speed of a mode",
+      "description": "Makes a mode run faster or slower on every lamp that plays it. The light carries on without a jump.",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "Which mode."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "100 is normal, 50 half and 200 double the speed. Modes that flash have a safe upper limit."
+        }
+      }
     }
   }
 }

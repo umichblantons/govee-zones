@@ -15,6 +15,9 @@
     },
     "paint": {
       "service": "mdi:format-paint"
+    },
+    "speed": {
+      "service": "mdi:speedometer"
     }
   }
 }

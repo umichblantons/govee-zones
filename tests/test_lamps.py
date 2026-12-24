@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, setup_
 
 from custom_components.govee_zones import render
 from custom_components.govee_zones.const import DOMAIN
+from custom_components.govee_zones.engine import clock
 
 ADAPTERS = [{"name": "lo", "index": 1, "enabled": True, "auto": True, "default": True, "ipv4": [{"address": "127.0.0.1", "network_prefix": 8}], "ipv6": []}]
 
@@ -240,3 +241,23 @@ async def test_restart_gives_the_lamps_back(home) -> None:
     await play(home, ["corner"], "Neon")
     await asyncio.sleep(1)
     assert home.lamps["corner"].armed
+
+
+async def test_speed(home) -> None:
+    """Every lamp in a mode follows its speed, and a change never makes the light jump."""
+    corner = home.lamps["corner"]
+    speeds = home.entry.runtime_data.speeds
+    await play(home, ["corner", "bulb"], "Neon")
+    await asyncio.sleep(1.8)
+    corner.seen.clear()
+    for speed in (300, 25, 100):
+        before = speeds.at("Neon", clock())
+        await home.hass.services.async_call(DOMAIN, "speed", {"mode": "Neon", "speed": speed}, blocking=True)
+        assert abs(speeds.at("Neon", clock()) - before) < 0.2
+        assert speeds.of("Neon") == speed / 100
+        await asyncio.sleep(0.8)
+    frames = [z for _, _, _, _, z in corner.seen if z and len(z) == 7]
+    jumps = [max(abs(a - b) for x, y in zip(f, g) for a, b in zip(x, y)) for f, g in zip(frames, frames[1:])]
+    assert max(jumps) < 60
+    await home.hass.services.async_call(DOMAIN, "speed", {"mode": "Party", "speed": 400}, blocking=True)
+    assert speeds.of("Party") == render.FASTEST["Party"]

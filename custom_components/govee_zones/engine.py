@@ -21,11 +21,38 @@ SETTLE = 0.3  # a lamp needs a moment after the channel opens
 RENEW = 300.0  # opened again now and then, in case the lamp lost its power in between
 MANY, FEW, WHOLE = 0.04, 0.05, 0.1  # seconds between frames: up to 8 zones, more zones, one color
 
+GAMMA = 2.0  # an LED at half power looks much brighter than half; this makes fades look even and colors deep
+
 type Color = tuple[float, float, float]
 
 
 def clock() -> float:
     return time.time() - EPOCH
+
+
+def led(color: Color) -> list[int]:
+    """What an LED needs to look like this color."""
+    return [round(v**GAMMA * 255) for v in color]
+
+
+class Speeds:
+    """A clock for every mode. It can run faster or slower, and changing its speed never makes the light jump."""
+
+    def __init__(self) -> None:
+        self._modes: dict[str, tuple[float, float, float]] = {}  # real time, mode time, speed
+
+    def at(self, mode: str, now: float) -> float:
+        start, shown, speed = self._modes.get(mode, (0.0, 0.0, 1.0))
+        return shown + (now - start) * speed
+
+    def of(self, mode: str) -> float:
+        return self._modes.get(mode, (0.0, 0.0, 1.0))[2]
+
+    def set(self, mode: str, speed: float) -> None:
+        speed = min(speed, render.FASTEST.get(mode, speed))
+        if speed != self.of(mode):
+            now = clock()
+            self._modes[mode] = (now, self.at(mode, now), speed)
 
 
 @dataclass
@@ -34,6 +61,7 @@ class Lamp:
 
     entity_id: str
     address: str | None = None  # None: a bulb that is driven through Home Assistant
+    speeds: Speeds = field(default_factory=Speeds)
     zones: int = 0  # 0: the lamp has one color
     columns: int = 1
     along: tuple[float, ...] = (0.0,)
@@ -68,21 +96,27 @@ class Lamp:
         self.stands = []
         for i in range(count):
             column = min(i // each, self.columns - 1)
+            along = self.along[min(column, len(self.along) - 1)]
+            up = (i - column * each) * gap if each > 1 else 0.5
+            side = (1 if column else -1) if self.columns == 2 else 0
             self.stands.append(
                 render.Zone(
-                    along=self.along[min(column, len(self.along) - 1)],
-                    up=(i - column * each) * gap if each > 1 else 0.5,
+                    along=along,
+                    up=up,
                     gap=gap,
                     tall=each > 1,
                     alone=self.alone,
-                    seed=self.seed + column,
+                    seed=self.seed + column * 2.7,
+                    side=side,
+                    route=render.route(along, up, each > 1, self.alone, side),
                 )
             )
 
-    def look(self, t: float) -> list[Color]:
+    def look(self, now: float) -> list[Color]:
         """The color of every zone, without fades."""
         if self.paint:
             return [self.paint[i % len(self.paint)] for i in range(len(self.stands))]
+        t = self.speeds.at(self.mode, now)
         return [render.look(self.mode, t, zone) for zone in self.stands]
 
     def frame(self, t: float) -> list[Color]:
@@ -190,7 +224,7 @@ class Engine:
                 return
         frame = lamp.frame(now)
         if lamp.zones:
-            self._put(lamp, protocol.zones([[round(v * 255) for v in c] for c in frame]))
+            self._put(lamp, protocol.zones([led(c) for c in frame]))
             if lamp.brighten:
                 lamp.brighten = False
                 self._put(lamp, protocol.brightness(round(lamp.level)))
@@ -198,7 +232,7 @@ class Engine:
         # one color: full strength color, and the lamp's own brightness for the rest
         color = frame[0]
         top = max(color)
-        rgb = tuple(round(v / top * 255) for v in color) if top > 0.004 else (0, 0, 0)
+        rgb = tuple(led(render.full(color)))
         light = max(1, min(100, round(top * lamp.level)))
         old = lamp.sent
         if old is None or max(abs(a - b) for a, b in zip(rgb, old[0])) > 1:

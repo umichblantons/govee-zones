@@ -84,3 +84,30 @@ paint:
           min: 1
           max: 255
           mode: box
+speed:
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options:
+            - Northern lights
+            - Fireside
+            - Ocean
+            - Christmas
+            - Shooting stars
+            - Sunset
+            - Snowfall
+            - Party
+            - Thunderstorm
+            - Fireworks
+            - Neon
+            - Lava lamp
+    speed:
+      required: true
+      default: 100
+      selector:
+        number:
+          min: 10
+          max: 400
+          unit_of_measurement: "%"

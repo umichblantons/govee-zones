@@ -11,7 +11,9 @@ Moving light for Home Assistant that paints every zone of a Govee lamp on its ow
 
 Northern lights, Fireside, Ocean, Christmas, Shooting stars, Sunset, Snowfall, Party, Thunderstorm, Fireworks, Neon, Lava lamp.
 
-Thunderstorm, Fireworks and Party contain flashes, never more than three in a second.
+Every mode is one scene for the whole home: light walks from lamp to lamp in the order of their positions, up a tall lamp and on to the next, up the first bar of a pair and down the second. A lamp in a room of its own plays along by itself.
+
+Thunderstorm, Fireworks and Party contain flashes, never more than three in a second, at any speed.
 
 ## Lamps
 
@@ -43,6 +45,7 @@ data:
 | Action | What it does |
 | --- | --- |
 | `govee_zones.play` | Starts a mode, or adjusts the one that is playing. Lamps in the same mode move together, even if they were started at different times. |
+| `govee_zones.speed` | Makes a mode run faster or slower, from 10 to 400 percent, without a jump. |
 | `govee_zones.release` | Fades lamps back to the color, brightness and on/off state they had before. |
 | `govee_zones.paint` | Shows fixed colors for a while, to find out which zone is which. |
 

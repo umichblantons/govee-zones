@@ -6,6 +6,8 @@ import logging
 from math import ceil, floor
 from typing import Any
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
@@ -17,9 +19,9 @@ from homeassistant.const import (
     STATE_ON,
     STATE_UNAVAILABLE,
 )
-from homeassistant.core import Context, Event, EventStateChangedData, HomeAssistant, State, callback
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import Context, Event, EventStateChangedData, HomeAssistant, ServiceCall, State, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.target import TargetSelection, async_extract_referenced_entity_ids
 from homeassistant.util.color import (
@@ -31,8 +33,8 @@ from homeassistant.util.color import (
 )
 
 from . import protocol, render
-from .const import ALIVE, FADE_IN, FADE_OUT, FADE_PICK, GONE, MODELS, SOURCE, WARM
-from .engine import SETTLE, Engine, Lamp, clock
+from .const import ALIVE, DOMAIN, FADE_IN, FADE_OUT, FADE_PICK, GONE, MODELS, SOURCE, WARM
+from .engine import SETTLE, Engine, Lamp, Speeds, clock
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +44,9 @@ COLORS = {
     "color_name", "color_temp", "color_temp_kelvin", "effect", "hs_color", "kelvin", "profile",
     "rgb_color", "rgbw_color", "rgbww_color", "white", "xy_color",
 }
+
+
+SPEED = vol.Schema({vol.Required("mode"): cv.string, vol.Required("speed"): vol.All(vol.Coerce(float), vol.Range(min=10, max=400))})
 
 
 def _percent(state: State | None) -> float | None:
@@ -89,6 +94,7 @@ class Controller:
         self.hass = hass
         self.entry = entry
         self.engine = Engine()
+        self.speeds = Speeds()
         self.lamps: dict[str, Lamp] = {}
         self.leaving: dict[str, asyncio.Task] = {}
         self._before: dict[str, dict[str, Any]] = {}
@@ -100,6 +106,7 @@ class Controller:
 
     async def start(self) -> None:
         self.engine.start()
+        self.hass.services.async_register(DOMAIN, "speed", self._on_speed, SPEED)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_command))
         self.entry.async_on_unload(async_track_time_interval(self.hass, self._on_time, ALIVE, name="Govee Zones"))
 
@@ -136,6 +143,12 @@ class Controller:
             listener()
 
     # commands ------------------------------------------------------------------
+    async def _on_speed(self, call: ServiceCall) -> None:
+        """Make a mode run faster or slower, wherever it plays."""
+        if call.data["mode"] not in render.MODES:
+            raise ServiceValidationError(f"There is no mode {call.data['mode']}")
+        self.speeds.set(call.data["mode"], call.data["speed"] / 100)
+
     async def play(self, eid: str, mode: str, along: list[float], alone: bool, level: float, zones: int | None = None) -> None:
         """Start a mode on a lamp, or adjust the one that is playing."""
         lamp = self.lamps.get(eid)
@@ -203,6 +216,7 @@ class Controller:
         return Lamp(
             entity_id=eid,
             address=device.ip if device else None,
+            speeds=self.speeds,
             zones=count,
             columns=columns,
             along=tuple(along),
@@ -296,13 +310,14 @@ class Controller:
         eid = lamp.entity_id
         fresh, sent, busy = True, None, None
         while True:
-            beat = render.FADES[lamp.mode]
+            beat = min(max(render.FADES[lamp.mode] / self.speeds.of(lamp.mode), 0.45), 3.0)
             now = clock()
             end = (floor(now / beat) + 1) * beat
             if end - now < 0.25 * beat and not lamp.nudge.is_set():
                 end += beat
             lamp.nudge.clear()
             color = lamp.look(end + 0.3)[0]
+            sudden = lamp.mode in render.SUDDEN
             top = max(color)
             rgb = [round(v / top * 255) for v in color] if top > 0.004 else [0, 0, 1]
             light = max(1, min(100, round(top * lamp.level)))
@@ -310,7 +325,7 @@ class Controller:
             available = (state := self.hass.states.get(eid)) and state.state != STATE_UNAVAILABLE
             # never pile up commands on a bulb that is slow to answer
             if news and available and now >= lamp.held and (busy is None or busy.done()):
-                fade = FADE_IN * 0.7 if fresh else 0.1 if light > sent[1] + 35 else round(beat * 1.15, 1)
+                fade = FADE_IN * 0.7 if fresh else 0.1 if sudden and light > sent[1] + 35 else round(beat * 1.15, 1)
                 busy = self._job(self._light(eid, rgb_color=rgb, transition=fade, **_bright(light)), f"fade {eid}")
                 sent = (rgb, light)
                 if fresh:
