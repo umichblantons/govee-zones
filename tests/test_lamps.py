@@ -212,6 +212,7 @@ async def test_paint(home) -> None:
     await asyncio.sleep(2.7)
     assert corner.frame == [(255, 0, 0), (0, 255, 0)] * 3 + [(255, 0, 0)]
     await task
+    await asyncio.sleep(0.2)
     assert not corner.armed and corner.kelvin == 3000
 
 
@@ -287,3 +288,14 @@ async def test_a_swap_stops_when_someone_takes_over(home) -> None:
             calls = len(home.bulb.calls)
             await asyncio.sleep(1.2)
             assert len(home.bulb.calls) == calls and home.bulb.hs_color[0] == 240, home.bulb.calls[-4:]
+
+
+async def test_timing(home, hass_ws_client) -> None:
+    """The frames go out steadily, and anyone can ask how steadily."""
+    client = await hass_ws_client(home.hass)
+    await play(home, ["corner", "bars", "bulb"], "Ocean")
+    await asyncio.sleep(2)
+    await client.send_json_auto_id({"type": "govee_zones/timing"})
+    result = (await client.receive_json())["result"]
+    assert result["zones"]["frames"] > 60 and result["zones"]["late"] < 10
+    assert result["commands"]["light.bulb"]["count"] >= 2

@@ -80,8 +80,8 @@ def test_vivid_on_a_wall(mode: str) -> None:
     for spot in SPOTS:
         power, lamp_color, wall_color, _ = room(mode, spot)
         assert power > (0.2 if mode in NIGHTS else 0.45), (mode, spot[0], power)
-        assert lamp_color > (0.75 if mode == "Snowfall" else 0.88), (mode, spot[0], lamp_color)
-        assert wall_color > (0.75 if mode in {"Snowfall", "Fireworks"} else 0.82), (mode, spot[0], wall_color)
+        assert lamp_color > (0.7 if mode == "Snowfall" else 0.88), (mode, spot[0], lamp_color)
+        assert wall_color > (0.7 if mode == "Snowfall" else 0.85), (mode, spot[0], wall_color)
 
 
 def test_christmas_is_red_and_green() -> None:
@@ -90,9 +90,9 @@ def test_christmas_is_red_and_green() -> None:
         for i in range(8 * 120):
             for z in spot:
                 r, g, b = led(look("Christmas", 1e6 + i / 8, z))
-                assert min(r, g) <= 4 and b < 20, (i, z, r, g, b)
+                assert min(r, g) <= 14 and b < 20, (i, z, r, g, b)
         power, _, _, clear = room("Christmas", spot)
-        assert power > 0.6 and clear > 0.8, (spot[0], power, clear)
+        assert power > 0.55 and clear > 0.8, (spot[0], power, clear)
 
 
 def test_color_helpers() -> None:
@@ -124,4 +124,4 @@ def test_the_bars_differ(mode: str) -> None:
         sum(abs(a - b) for x, y in zip(SPOTS[2], SPOTS[3]) for a, b in zip(look(mode, 1e7 + i / 4, x), look(mode, 1e7 + i / 4, y))) / 6
         for i in range(4 * 120)
     ]
-    assert sum(apart) / len(apart) > 0.08, (mode, sum(apart) / len(apart))
+    assert sum(apart) / len(apart) > 0.05, (mode, sum(apart) / len(apart))

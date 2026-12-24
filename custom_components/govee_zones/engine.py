@@ -154,6 +154,7 @@ class Engine:
         self._thread: threading.Thread | None = None
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._socket.setblocking(False)
+        self._timing = [0, 0, 0.0]  # frames, late ones, longest delay
 
     def send(self, lamp: Lamp, *packets: bytes) -> None:
         for packet in packets:
@@ -161,6 +162,12 @@ class Engine:
                 self._socket.sendto(packet, (lamp.address, protocol.PORT))
             except OSError as err:  # a dropped frame is not worth stopping for
                 _LOGGER.debug("%s: %s", lamp.entity_id, err)
+
+    def timing(self) -> dict[str, float]:
+        """How steadily the frames went out since the last time someone asked."""
+        frames, late, worst = self._timing
+        self._timing = [0, 0, 0.0]
+        return {"frames": frames, "late": late, "worst_ms": round(worst * 1000)}
 
     def start(self) -> None:
         self._running = True
@@ -208,6 +215,9 @@ class Engine:
                     continue
             for lamp in lamps:
                 if lamp.due <= now:
+                    self._timing[0] += 1
+                    self._timing[1] += now - lamp.due > 0.03
+                    self._timing[2] = max(self._timing[2], now - lamp.due)
                     # keep the beat, but do not rush to catch up after a stall
                     lamp.due = max(lamp.due + lamp.pause, now + lamp.pause / 2)
                     try:

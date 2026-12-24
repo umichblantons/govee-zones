@@ -4,10 +4,12 @@ import asyncio
 from collections.abc import Callable, Coroutine
 import logging
 from math import ceil, floor
+from time import monotonic
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
@@ -94,6 +96,7 @@ class Controller:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
+        self._took: dict[str, tuple[int, float, float]] = {}  # commands to each lamp: how many, seconds in all, longest
         self.engine = Engine()
         self.speeds = Speeds()
         self.lamps: dict[str, Lamp] = {}
@@ -108,6 +111,7 @@ class Controller:
     async def start(self) -> None:
         self.engine.start()
         self.hass.services.async_register(DOMAIN, "speed", self._on_speed, SPEED)
+        websocket_api.async_register_command(self.hass, _timing)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_command))
         self.entry.async_on_unload(async_track_time_interval(self.hass, self._on_time, ALIVE, name="Govee Zones"))
 
@@ -388,10 +392,22 @@ class Controller:
         await self._call(SERVICE_TURN_OFF, eid, data)
 
     async def _call(self, service: str, eid: str, data: dict[str, Any]) -> None:
+        start = monotonic()
         try:
             await self.hass.services.async_call(LIGHT, service, {ATTR_ENTITY_ID: eid, **data}, blocking=True, context=self._mine)
         except HomeAssistantError as err:
             _LOGGER.debug("%s %s: %s", service, eid, err)
+        count, total, worst = self._took.get(eid, (0, 0.0, 0.0))
+        took = monotonic() - start
+        self._took[eid] = (count + 1, total + took, max(worst, took))
+
+    def timing(self) -> dict[str, Any]:
+        """How steadily everything ran since the last time someone asked."""
+        took, self._took = self._took, {}
+        return {
+            "zones": self.engine.timing(),
+            "commands": {eid: {"count": n, "average_ms": round(total / n * 1000), "worst_ms": round(worst * 1000)} for eid, (n, total, worst) in took.items()},
+        }
 
     async def _until_on(self, lamp: Lamp) -> None:
         for _ in range(50):
@@ -497,3 +513,11 @@ class Controller:
                 self._missing.pop(eid, None)
             elif clock() - self._missing.setdefault(eid, clock()) > GONE:
                 self._drop(lamp)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "govee_zones/timing"})
+@callback
+def _timing(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Tell how steadily the light runs."""
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    connection.send_result(msg["id"], entries[0].runtime_data.timing() if entries else {})
