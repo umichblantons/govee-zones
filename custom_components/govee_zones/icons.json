@@ -1,0 +1,20 @@
+{
+  "entity": {
+    "sensor": {
+      "playing": {
+        "default": "mdi:creation"
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "service": "mdi:creation"
+    },
+    "release": {
+      "service": "mdi:lightbulb-auto"
+    },
+    "paint": {
+      "service": "mdi:format-paint"
+    }
+  }
+}

@@ -1,0 +1,242 @@
+"""The whole add-on against pretend lamps, with the real built-in Govee integration in between."""
+
+import asyncio
+import time
+from unittest.mock import patch
+
+from fake_lamp import FakeLamp
+from homeassistant.components.light import DOMAIN as LIGHT, ColorMode, LightEntity, LightEntityFeature
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry, setup_test_component_platform
+
+from custom_components.govee_zones import render
+from custom_components.govee_zones.const import DOMAIN
+
+ADAPTERS = [{"name": "lo", "index": 1, "enabled": True, "auto": True, "default": True, "ipv4": [{"address": "127.0.0.1", "network_prefix": 8}], "ipv6": []}]
+
+
+class Bulb(LightEntity):
+    """A bulb that fades by itself."""
+
+    _attr_name = "Bulb"
+    _attr_unique_id = "bulb"
+    _attr_should_poll = False
+    _attr_supported_color_modes = {ColorMode.HS}
+    _attr_color_mode = ColorMode.HS
+    _attr_supported_features = LightEntityFeature.TRANSITION
+
+    def __init__(self) -> None:
+        self._attr_is_on, self._attr_brightness, self._attr_hs_color = True, 102, (30.0, 60.0)
+        self.calls = []
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self.calls.append((time.time(), kwargs))
+        self._attr_is_on = True
+        self._attr_brightness = kwargs.get("brightness", self._attr_brightness)
+        self._attr_hs_color = kwargs.get("hs_color", self._attr_hs_color)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self.calls.append((time.time(), "off"))
+        self._attr_is_on = False
+        self.async_write_ha_state()
+
+
+@pytest.fixture
+async def home(hass: HomeAssistant):
+    """Three Govee lamps and a bulb, set up like a real home."""
+    lamps = {
+        "corner": FakeLamp("127.0.0.2", "H6076", silent=True),
+        "bars": FakeLamp("127.0.0.3", "H6056"),
+        "lantern": FakeLamp("127.0.0.4", "H1630", on=False),
+    }
+    bulb = Bulb()
+    setup_test_component_platform(hass, LIGHT, [bulb])
+    with (
+        patch("homeassistant.components.network.async_get_adapters", return_value=ADAPTERS),
+        patch("homeassistant.components.govee_light_local.network.async_get_adapters", return_value=ADAPTERS),
+    ):
+        assert await async_setup_component(hass, LIGHT, {LIGHT: {"platform": "test"}})
+        govee = MockConfigEntry(domain="govee_light_local", title="Govee")
+        govee.add_to_hass(hass)
+
+        async def announce() -> None:
+            for _ in range(20):
+                await asyncio.sleep(0.2)
+                for lamp in lamps.values():
+                    lamp.announce()
+
+        telling = asyncio.ensure_future(announce())
+        assert await hass.config_entries.async_setup(govee.entry_id)
+        telling.cancel()
+        for _ in range(30):
+            for lamp in lamps.values():
+                lamp.announce()
+                lamp._handle(time.time(), "devStatus", {})
+            await asyncio.sleep(0.1)
+            found = [e for e in er.async_get(hass).entities.values() if e.platform == "govee_light_local"]
+            if len(found) == 3:
+                break
+        ids = {e.unique_id: e.entity_id for e in found}
+        entry = MockConfigEntry(domain=DOMAIN, title="Govee Zones")
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        names = {k: ids[v.fingerprint] for k, v in lamps.items()} | {"bulb": "light.bulb"}
+        for lamp in lamps.values():
+            lamp._handle(time.time(), "devStatus", {})
+        await asyncio.sleep(0.2)
+        yield type("Home", (), {"hass": hass, "lamps": lamps, "bulb": bulb, "ids": names, "entry": entry, "govee": govee})
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.config_entries.async_unload(govee.entry_id)
+    for lamp in lamps.values():
+        lamp.close()
+
+
+def names(lamp: FakeLamp) -> list[str]:
+    return [event for _, event, _ in lamp.log]
+
+
+async def play(home, who: list[str], mode: str, **more) -> None:
+    await home.hass.services.async_call(DOMAIN, "play", {"entity_id": [home.ids[w] for w in who], "mode": mode, **more}, blocking=True)
+
+
+async def test_play_and_release(home) -> None:
+    hass, corner, bars, lantern = home.hass, home.lamps["corner"], home.lamps["bars"], home.lamps["lantern"]
+    assert hass.states.get(home.ids["corner"]).attributes["brightness"] == 102
+    await play(home, ["corner", "bars", "lantern", "bulb"], "Ocean")
+    playing = hass.states.get("sensor.govee_zones_playing")
+    assert playing.state == "4" and set(playing.attributes["lamps"].values()) == {"Ocean"}
+    await asyncio.sleep(3)
+
+    for lamp, zones in ((corner, 7), (bars, 12), (lantern, 4)):
+        assert lamp.on and lamp.armed and lamp.brightness == 100
+        assert len(lamp.frame) == zones and len(set(lamp.frame)) > 1
+        assert "lost frame" not in names(lamp) and "frame while off" not in names(lamp)
+        assert names(lamp).count("arm") == 1
+        last = [t for t, *_ in lamp.seen if t > time.time() - 2]
+        assert 30 < len(last) < 60, len(last)
+        # no jump in what the eye sees: brightness times color, zone by zone
+        seen = [(t, b, z) for t, on, armed, b, z in lamp.seen if on and z]
+        light = [(t, b / 100 * sum(max(c) for c in z) / len(z)) for t, b, z in seen]
+        jumps = [abs(b[1] - a[1]) for a, b in zip(light, light[1:])]
+        assert sorted(jumps)[-3] < 40, sorted(jumps)[-5:]
+    assert hass.states.get(home.ids["bars"]).attributes["brightness"] == 255
+    assert len(home.bulb.calls) >= 3 and all("transition" in c for _, c in home.bulb.calls)
+
+    start = time.time()
+    await hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+    assert 0.9 < time.time() - start < 2.5
+    await asyncio.sleep(0.2)
+    assert hass.states.get("sensor.govee_zones_playing").state == "0"
+    for lamp in (corner, bars):
+        assert lamp.on and not lamp.armed and lamp.brightness == 40 and lamp.kelvin == 3000
+        assert names(lamp).count("turn") == 0
+    assert not lantern.on and not lantern.armed and lantern.kelvin == 3000
+    assert hass.states.get("light.bulb").attributes["brightness"] == 102
+    assert home.bulb.calls[-1][1]["hs_color"] == pytest.approx((30, 60), abs=1)
+    count = len(corner.seen)
+    await asyncio.sleep(0.5)
+    assert len(corner.seen) - count < 3
+
+
+async def test_change_mode_without_a_break(home) -> None:
+    corner = home.lamps["corner"]
+    await play(home, ["corner"], "Christmas")
+    await asyncio.sleep(2)
+    await play(home, ["corner"], "Ocean")
+    await home.hass.services.async_call(DOMAIN, "release", {"entity_id": home.ids["corner"], "mode": "Christmas"}, blocking=True)
+    await asyncio.sleep(2)
+    assert corner.armed and names(corner).count("arm") == 1 and "disarm" not in names(corner)
+    # back to normal, then straight into a mode again while it still fades
+    out = asyncio.ensure_future(home.hass.services.async_call(DOMAIN, "release", {}, blocking=True))
+    await asyncio.sleep(0.4)
+    await play(home, ["corner"], "Neon")
+    await out
+    await asyncio.sleep(1)
+    assert corner.armed and "disarm" not in names(corner)
+    await home.hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+    assert corner.brightness == 40 and corner.kelvin == 3000 and not corner.armed
+
+
+async def test_someone_else_takes_over(home) -> None:
+    hass, corner, bars, bulb = home.hass, home.lamps["corner"], home.lamps["bars"], home.bulb
+    await play(home, ["corner", "bars", "bulb"], "Party")
+    await asyncio.sleep(2)
+
+    # dimming keeps the mode
+    await hass.services.async_call(LIGHT, "turn_on", {"entity_id": [home.ids["bars"], "light.bulb"], "brightness_pct": 30}, blocking=True)
+    await asyncio.sleep(1.5)
+    assert bars.armed and bars.brightness in (29, 30) and names(bars).count("turn") == 0
+    assert max(c["brightness"] for t, c in bulb.calls[-2:]) <= 77
+
+    # a plain "on" keeps the mode, too, and opens the channel again if that closed it
+    await hass.services.async_call(LIGHT, "turn_on", {"entity_id": home.ids["bars"]}, blocking=True)
+    await asyncio.sleep(1)
+    assert names(bars).count("turn") == 1 and names(bars).count("arm") == 2 and bars.armed and bars.frame
+
+    # a color takes the lamp out of the mode
+    await hass.services.async_call(LIGHT, "turn_on", {"entity_id": [home.ids["bars"], "light.bulb"], "rgb_color": [0, 0, 255], "brightness_pct": 55}, blocking=True)
+    assert hass.states.get("sensor.govee_zones_playing").attributes["lamps"] == {home.ids["corner"]: "Party"}
+    calls = len(bulb.calls)
+    await asyncio.sleep(1.3)
+    assert not bars.armed and bars.rgb == (0, 0, 255) and bars.brightness in (54, 55) and len(bulb.calls) == calls
+
+    # off means off, at once, with no light afterwards
+    await hass.services.async_call(LIGHT, "turn_off", {"entity_id": home.ids["corner"]}, blocking=True)
+    await asyncio.sleep(1)
+    assert not corner.on and not corner.armed and hass.states.get("sensor.govee_zones_playing").state == "0"
+    assert names(corner).count("frame while off") <= 1
+
+
+async def test_off_through_a_scene(home) -> None:
+    hass, corner = home.hass, home.lamps["corner"]
+    assert await async_setup_component(hass, "scene", {"scene": {"name": "Night", "entities": {home.ids["corner"]: "off", home.ids["bars"]: {"state": "on", "brightness": 128, "color_mode": "rgb", "rgb_color": [255, 0, 0]}}}})
+    await play(home, ["corner", "bars"], "Fireside")
+    await asyncio.sleep(1.5)
+    await hass.services.async_call("scene", "turn_on", {"entity_id": "scene.night"}, blocking=True)
+    await asyncio.sleep(1.5)
+    bars = home.lamps["bars"]
+    assert not corner.on and bars.on and not bars.armed and bars.rgb == (255, 0, 0) and bars.brightness == 50
+    assert hass.states.get("sensor.govee_zones_playing").state == "0"
+
+
+async def test_paint(home) -> None:
+    corner = home.lamps["corner"]
+    task = asyncio.ensure_future(home.hass.services.async_call(DOMAIN, "paint", {"entity_id": home.ids["corner"], "colors": [[255, 0, 0], [0, 255, 0]], "seconds": 3}, blocking=True))
+    await asyncio.sleep(2.7)
+    assert corner.frame == [(255, 0, 0), (0, 255, 0)] * 3 + [(255, 0, 0)]
+    await task
+    assert not corner.armed and corner.kelvin == 3000
+
+
+async def test_every_mode_plays(home) -> None:
+    for mode in render.MODES:
+        await play(home, ["corner", "bars", "bulb"], mode, along=[0.76, 0.93])
+        await asyncio.sleep(0.4)
+    assert home.lamps["corner"].armed
+    await home.hass.services.async_call(DOMAIN, "release", {}, blocking=True)
+
+
+async def test_live_view(home, hass_ws_client) -> None:
+    client = await hass_ws_client(home.hass)
+    await client.send_json_auto_id({"type": "govee_zones/live"})
+    assert (await client.receive_json())["success"]
+    assert (await client.receive_json())["event"] == {}
+    await play(home, ["corner", "bulb"], "Christmas")
+    for _ in range(5):
+        event = (await client.receive_json())["event"]
+    assert len(event[home.ids["corner"]]) == 7 and len(event["light.bulb"]) == 1
+
+
+async def test_restart_gives_the_lamps_back(home) -> None:
+    await play(home, ["corner", "bars"], "Neon")
+    await asyncio.sleep(1)
+    await home.hass.config_entries.async_reload(home.entry.entry_id)
+    await asyncio.sleep(0.3)
+    assert not home.lamps["corner"].armed and not home.lamps["bars"].armed
+    await play(home, ["corner"], "Neon")
+    await asyncio.sleep(1)
+    assert home.lamps["corner"].armed

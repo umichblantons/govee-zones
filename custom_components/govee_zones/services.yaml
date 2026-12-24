@@ -1,0 +1,86 @@
+play:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: light
+    mode:
+      required: true
+      selector:
+        select:
+          options:
+            - Northern lights
+            - Fireside
+            - Ocean
+            - Christmas
+            - Shooting stars
+            - Sunset
+            - Snowfall
+            - Party
+            - Thunderstorm
+            - Fireworks
+            - Neon
+            - Lava lamp
+    level:
+      default: 100
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    along:
+      default: 0
+      selector:
+        object:
+    alone:
+      default: false
+      selector:
+        boolean:
+    zones:
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+release:
+  fields:
+    entity_id:
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: light
+    mode:
+      selector:
+        text:
+paint:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: light
+            integration: govee_light_local
+    colors:
+      required: true
+      example: "[[255, 0, 0], [0, 255, 0], [0, 0, 255]]"
+      selector:
+        object:
+    seconds:
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 300
+          unit_of_measurement: s
+    zones:
+      selector:
+        number:
+          min: 1
+          max: 255
+          mode: box

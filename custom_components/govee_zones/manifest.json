@@ -1,0 +1,15 @@
+{
+  "domain": "govee_zones",
+  "name": "Govee Zones",
+  "after_dependencies": ["govee_light_local"],
+  "codeowners": ["@umichblantons"],
+  "config_flow": true,
+  "dependencies": ["websocket_api"],
+  "documentation": "https://github.com/umichblantons/govee-zones",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/umichblantons/govee-zones/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

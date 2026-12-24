@@ -1,0 +1,216 @@
+"""Paints the lamps many times a second, from a thread of its own.
+
+Home Assistant can be busy for a second or two at a time. The thread only needs
+the clock, the list of lamps and a socket, so the light keeps moving.
+"""
+
+import asyncio
+from dataclasses import dataclass, field
+import logging
+import socket
+import threading
+import time
+from zlib import crc32
+
+from . import protocol, render
+
+_LOGGER = logging.getLogger(__name__)
+
+EPOCH = 1_766_000_000  # a recent moment, so the numbers stay small and exact
+SETTLE = 0.3  # a lamp needs a moment after the channel opens
+RENEW = 300.0  # opened again now and then, in case the lamp lost its power in between
+MANY, FEW, WHOLE = 0.04, 0.05, 0.1  # seconds between frames: up to 8 zones, more zones, one color
+
+type Color = tuple[float, float, float]
+
+
+def clock() -> float:
+    return time.time() - EPOCH
+
+
+@dataclass
+class Lamp:
+    """One lamp and what it is doing."""
+
+    entity_id: str
+    address: str | None = None  # None: a bulb that is driven through Home Assistant
+    zones: int = 0  # 0: the lamp has one color
+    columns: int = 1
+    along: tuple[float, ...] = (0.0,)
+    alone: bool = False
+    mode: str = ""
+    level: float = 100.0
+    paint: list[Color] | None = None
+
+    lit: bool = False
+    held: float = 0.0  # no frames until this moment
+    shown: list[Color] = field(default_factory=list)
+    mix: tuple[float, float, list[Color]] | None = None  # start, seconds, from
+    leave: tuple[float, float, Color] | None = None  # start, seconds, to
+    armed: float = 0.0
+    reopen: float = 0.0  # open the channel again at this moment
+    brighten: bool = False  # bring the lamp's own brightness to level with the next frame
+    due: float = 0.0
+    sent: tuple | None = None
+    nudge: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def __post_init__(self) -> None:
+        self.seed = crc32(self.entity_id.encode()) % 89 / 9
+        self.stands: list[render.Zone] = []
+        self.pause = WHOLE if not self.zones else MANY if self.zones <= 8 else FEW
+        self.shape()
+
+    def shape(self) -> None:
+        """Work out where every zone stands."""
+        count = max(self.zones, 1)
+        each = max(count // self.columns, 1)
+        gap = 1 / (each - 1) if each > 1 else 1.0
+        self.stands = []
+        for i in range(count):
+            column = min(i // each, self.columns - 1)
+            self.stands.append(
+                render.Zone(
+                    along=self.along[min(column, len(self.along) - 1)],
+                    up=(i - column * each) * gap if each > 1 else 0.5,
+                    gap=gap,
+                    tall=each > 1,
+                    alone=self.alone,
+                    seed=self.seed + column,
+                )
+            )
+
+    def look(self, t: float) -> list[Color]:
+        """The color of every zone, without fades."""
+        if self.paint:
+            return [self.paint[i % len(self.paint)] for i in range(len(self.stands))]
+        return [render.look(self.mode, t, zone) for zone in self.stands]
+
+    def frame(self, t: float) -> list[Color]:
+        """The color of every zone now."""
+        now = self.look(t)
+        if self.mix:
+            start, span, old = self.mix
+            x = render.ease((t - start) / span)
+            if x >= 1:
+                self.mix = None
+            else:
+                now = [render.mix(old[min(i, len(old) - 1)], c, x) for i, c in enumerate(now)]
+        if self.leave:
+            start, span, goal = self.leave
+            x = render.ease((t - start) / span)
+            now = [render.mix(c, goal, x) for c in now]
+        self.shown = now
+        return now
+
+
+class Engine:
+    """Keeps the frames coming."""
+
+    def __init__(self) -> None:
+        self.lamps: dict[str, Lamp] = {}
+        self._wake = threading.Condition()
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._socket.setblocking(False)
+
+    def send(self, lamp: Lamp, *packets: bytes) -> None:
+        for packet in packets:
+            try:
+                self._socket.sendto(packet, (lamp.address, protocol.PORT))
+            except OSError as err:  # a dropped frame is not worth stopping for
+                _LOGGER.debug("%s: %s", lamp.entity_id, err)
+
+    def start(self) -> None:
+        self._running = True
+        self._thread = threading.Thread(target=self._run, name="govee_zones", daemon=True)
+        self._thread.start()
+
+    def add(self, lamp: Lamp) -> None:
+        """Start painting a lamp."""
+        with self._wake:
+            now = clock()
+            lamp.armed = 0
+            lamp.sent = None
+            lamp.due = now
+            self.lamps[lamp.entity_id] = lamp
+            self._wake.notify()
+
+    def drop(self, lamp: Lamp, *last: bytes) -> None:
+        """Stop painting a lamp and give it back its ordinary color."""
+        with self._wake:
+            if self.lamps.get(lamp.entity_id) is lamp:
+                del self.lamps[lamp.entity_id]
+        if lamp.zones:
+            self.send(lamp, *last, protocol.channel(False))
+
+    def stop(self) -> None:
+        with self._wake:
+            self._running = False
+            self._wake.notify()
+        if self._thread:
+            self._thread.join(2)
+        for lamp in list(self.lamps.values()):
+            self.drop(lamp)
+        self._socket.close()
+
+    def _run(self) -> None:
+        while True:
+            with self._wake:
+                if not self._running:
+                    return
+                lamps = list(self.lamps.values())
+                now = clock()
+                pause = min((lamp.due - now for lamp in lamps), default=60)
+                if pause > 0:
+                    self._wake.wait(min(pause, 60))
+                    continue
+            for lamp in lamps:
+                if lamp.due <= now:
+                    # keep the beat, but do not rush to catch up after a stall
+                    lamp.due = max(lamp.due + lamp.pause, now + lamp.pause / 2)
+                    try:
+                        self._paint(lamp, clock())
+                    except Exception:
+                        _LOGGER.exception("Could not paint %s", lamp.entity_id)
+                        lamp.due = now + 5
+
+    def _paint(self, lamp: Lamp, now: float) -> None:
+        if now < lamp.held:
+            return
+        if lamp.zones and (now - lamp.armed > RENEW or 0 < lamp.reopen <= now):
+            first = not lamp.armed
+            lamp.armed = now
+            lamp.reopen = 0.0
+            self._put(lamp, protocol.channel(True))
+            if first:
+                lamp.held = now + SETTLE
+                if lamp.mix:
+                    lamp.mix = (lamp.held, *lamp.mix[1:])
+                return
+        frame = lamp.frame(now)
+        if lamp.zones:
+            self._put(lamp, protocol.zones([[round(v * 255) for v in c] for c in frame]))
+            if lamp.brighten:
+                lamp.brighten = False
+                self._put(lamp, protocol.brightness(round(lamp.level)))
+            return
+        # one color: full strength color, and the lamp's own brightness for the rest
+        color = frame[0]
+        top = max(color)
+        rgb = tuple(round(v / top * 255) for v in color) if top > 0.004 else (0, 0, 0)
+        light = max(1, min(100, round(top * lamp.level)))
+        old = lamp.sent
+        if old is None or max(abs(a - b) for a, b in zip(rgb, old[0])) > 1:
+            self._put(lamp, protocol.color(rgb))
+        else:
+            rgb = old[0]
+        if old is None or light != old[1]:
+            self._put(lamp, protocol.brightness(light))
+        lamp.sent = (rgb, light)
+
+    def _put(self, lamp: Lamp, packet: bytes) -> None:
+        # a lamp that was dropped a moment ago must not get another frame
+        with self._wake:
+            if self.lamps.get(lamp.entity_id) is lamp and clock() >= lamp.held:
+                self.send(lamp, packet)

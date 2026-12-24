@@ -1,0 +1,88 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Govee Zones",
+        "description": "Adds moving light modes for the Govee lamps that the built-in \"Govee lights local\" integration already controls. Your lamps, their names and their controls stay as they are."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Govee Zones is already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "playing": {
+        "name": "Playing"
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "name": "Play a mode",
+      "description": "Starts a moving light mode on one or more lamps. Lamps in the same mode move together. Playing the same mode again only changes its settings.",
+      "fields": {
+        "entity_id": {
+          "name": "Lamps",
+          "description": "Govee lamps with LAN control move zone by zone. Any other color light fades along."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "What to play."
+        },
+        "along": {
+          "name": "Position",
+          "description": "How far along the home the lamp stands, from 0 at one end to 1 at the other. Waves travel in this direction. A lamp with two columns can have a position for each."
+        },
+        "alone": {
+          "name": "Stands alone",
+          "description": "The lamp is in a room of its own and performs by itself."
+        },
+        "level": {
+          "name": "Brightness",
+          "description": "The brightest the lamp gets."
+        },
+        "zones": {
+          "name": "Zones",
+          "description": "How many zones the lamp has, if its model is not known yet. 0 treats it as one color."
+        }
+      }
+    },
+    "release": {
+      "name": "Release",
+      "description": "Fades lamps back to how they were before the mode, and waits until they are.",
+      "fields": {
+        "entity_id": {
+          "name": "Lamps",
+          "description": "Leave empty for all of them."
+        },
+        "mode": {
+          "name": "Only if playing",
+          "description": "Release a lamp only if it is in this mode."
+        }
+      }
+    },
+    "paint": {
+      "name": "Paint zones",
+      "description": "Shows fixed colors for a while and then puts the lamp back. Use it to find out which zone is which.",
+      "fields": {
+        "entity_id": {
+          "name": "Lamps",
+          "description": "Govee lamps with LAN control."
+        },
+        "colors": {
+          "name": "Colors",
+          "description": "One color per zone, starting with the first zone. A short list repeats."
+        },
+        "seconds": {
+          "name": "Seconds",
+          "description": "How long to show them."
+        },
+        "zones": {
+          "name": "Zones",
+          "description": "How many zones to paint, if different from the known number."
+        }
+      }
+    }
+  }
+}
