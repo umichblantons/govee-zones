@@ -95,12 +95,11 @@ def test_vivid_on_a_wall(mode: str) -> None:
 
 
 def test_christmas_is_red_and_green() -> None:
-    """Every zone is only ever red or green, and every lamp is bright."""
+    """Nothing but red and green, and every lamp is bright."""
     for spot in SPOTS:
         for i in range(12 * 120):
             lit = [led(look("Christmas", 1e6 + i / 12, z)) for z in spot]
-            for r, g, b in lit:
-                assert b == 0 and (g == 0 or r <= 0.2 * g + 1), (i, r, g, b)
+            assert all(b == 0 for r, g, b in lit), (i, lit)
         power = room("Christmas", spot)[0]
         assert power > (0.27 if spot[0].alone else 0.35), (spot[0], power)
 
@@ -112,17 +111,28 @@ def test_christmas_green_is_no_brighter_than_red() -> None:
 
 
 def test_christmas_lamps_never_go_out() -> None:
-    """Every zone stays lit while it changes, is red or green and nothing in between, and in a lamp with zones one color pushes the other out."""
+    """Every zone stays lit while it changes. In a lamp with zones the edge between the colors glides through it: no zone ever changes in one step."""
     for spot in SPOTS:
-        both = 0
+        last = None
         for i in range(50 * 60):
             lit = [look("Christmas", 1e6 + i / 50, z) for z in spot]
             assert min(max(c) for c in lit) > 0.27, (i, lit)
-            colors = {c[0] > c[1] for c in lit}
-            assert all(c[0] == 0 or c[1] == 0 or 0.25 < c[0] / c[1] < 0.4 for c in lit), lit
-            both += len(colors) == 2
-        share = both / (50 * 60)
-        assert (0.1 < share < 0.35) if len(spot) > 1 else share == 0, share
+            now = [[v / 255 for v in led(c)] for c in lit]
+            if len(spot) == 1:
+                assert lit[0][0] == 0 or lit[0][1] == 0 or 0.25 < lit[0][0] / lit[0][1] < 0.4, lit
+            elif last:
+                wall = [abs(sum(a[k] - b[k] for a, b in zip(now, last))) / len(spot) for k in (0, 1)]
+                assert max(abs(v - w) for a, b in zip(now, last) for v, w in zip(a, b)) < 0.12 and max(wall) < 0.04, (i, now, last)
+            last = now
+
+
+def test_blend_keeps_the_light() -> None:
+    """Halfway between two colors an LED gives half the light of each, so it is not darker there."""
+    a, b = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+    assert render.blend(a, b, 0) == a and render.blend(a, b, 1) == b
+    for i in range(1, 20):
+        c = render.blend(a, b, i / 20)
+        assert (c[0] / max(c)) ** 2.2 * max(c) ** 1.8 == pytest.approx(1 - i / 20) and (c[2] / max(c)) ** 2.2 * max(c) ** 1.8 == pytest.approx(i / 20)
 
 
 def test_christmas_lamps_alternate_and_trade() -> None:
@@ -209,7 +219,7 @@ def test_a_lamp_in_its_own_room_performs_by_itself(mode: str) -> None:
         other += sum(abs(a - b) for x, z in zip(mine, home) for a, b in zip(x, look(mode, t, z))) / 7 / (4 * 120)
     if mode != "Rainbow":  # that one is for any light
         assert inside > 0.1, (mode, inside)
-        assert other > (0.15 if mode in render.LIT else 0.2), (mode, other)
+        assert other > (0.13 if mode in render.LIT else 0.2), (mode, other)
 
 
 def test_every_mode_has_both_versions() -> None:

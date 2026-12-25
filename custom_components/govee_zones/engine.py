@@ -7,6 +7,7 @@ the clock, the list of lamps and a socket, so the light keeps moving.
 import asyncio
 from dataclasses import dataclass, field
 import logging
+from math import exp
 import socket
 import threading
 import time
@@ -66,6 +67,9 @@ def deepen(parts: tuple[float, float, float]) -> tuple[float, float, float]:
     return r / top * most, g / top * most, b / top * most
 
 
+CALM = 0.09  # seconds
+
+
 class Speeds:
     """A clock for every mode. It can run faster or slower, and changing its speed never makes the light jump."""
 
@@ -118,6 +122,7 @@ class Lamp:
     brighten: bool = False  # bring the lamp's own brightness to level with the next frame
     due: float = 0.0
     sent: tuple | None = None
+    calm: tuple[float, list[list[float]], list[list[float]]] | None = None  # when, and the light of every zone after one and two rounds of smoothing
     nudge: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self) -> None:
@@ -180,9 +185,20 @@ class Lamp:
         t = self.speeds.at(self.mode, now)
         return [render.look(self.mode, t, zone) for zone in self.stands]
 
+    def smooth(self, now: float, light: list[list[int]]) -> list[list[int]]:
+        """Take the edge off everything that happens in a zone. Without it an eye sees each of the few zones of a lamp change by itself."""
+        if self.sudden or self.exact or not self.calm or len(self.calm[1]) != len(light) or now - self.calm[0] > 0.5:
+            self.calm = (now, [list(map(float, c)) for c in light], [list(map(float, c)) for c in light])
+            return light
+        step = 1 - exp(-(now - self.calm[0]) / CALM)
+        once = [[old + (new - old) * step for old, new in zip(a, b)] for a, b in zip(self.calm[1], light)]
+        twice = [[old + (new - old) * step for old, new in zip(a, b)] for a, b in zip(self.calm[2], once)]
+        self.calm = (now, once, twice)
+        return [[round(v) for v in c] for c in twice]
+
     def frame(self, t: float) -> list[Color]:
         """The color of every zone now."""
-        now = self.look(t)
+        now = self.look(t if self.sudden or not self.zones else t + 2 * CALM)  # smoothing takes that long
         if self.mix:
             start, span, old = self.mix
             x = render.ease((t - start) / span)
@@ -233,6 +249,7 @@ class Engine:
         with self._wake:
             now = clock()
             lamp.armed = 0
+            lamp.calm = None
             lamp.sent = None
             lamp.due = now
             self.lamps[lamp.entity_id] = lamp
@@ -295,7 +312,7 @@ class Engine:
                 return
         frame = lamp.frame(now)
         if lamp.zones:
-            self._put(lamp, protocol.zones([led(c, 0 if lamp.exact else PALE) for c in frame]))
+            self._put(lamp, protocol.zones(lamp.smooth(now, [led(c, 0 if lamp.exact else PALE) for c in frame])))
             if lamp.brighten:
                 lamp.brighten = False
                 self._put(lamp, protocol.brightness(round(lamp.level)))
