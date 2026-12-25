@@ -47,6 +47,25 @@ def led(color: Color, pale: float = PALE) -> list[int]:
     return [round(v * light) for v in parts]
 
 
+def deepen(parts: tuple[float, float, float]) -> tuple[float, float, float]:
+    """The same light without anything milky in it, for LEDs behind frosted glass. White goes, and what is almost white turns icy blue. Colors between
+    two LEDs move to the stronger one: gold to orange, mint and cyan to blue. Violet and pink are deep already."""
+    most = max(parts)
+    if most <= 0:
+        return parts
+    white = min(v / k for v, k in zip(parts, BALANCE))
+    ice = white * white / most
+    r, g, b = (v - white * k + ice * i for v, k, i in zip(parts, BALANCE, (0, 1.35, 1)))
+    low = min(r, g, b)
+    r, g, b = r - low, (g - low) * (0.46 if b > r else 1), b - low
+    top = max(r, g, b)
+    if g == top:
+        r, b = top * (r / top) ** 3, top * (b / top) ** 3
+    else:
+        g = g * g / top
+    return r / top * most, g / top * most, b / top * most
+
+
 class Speeds:
     """A clock for every mode. It can run faster or slower, and changing its speed never makes the light jump."""
 

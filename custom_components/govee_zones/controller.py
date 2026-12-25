@@ -39,7 +39,7 @@ from homeassistant.util.color import (
 
 from . import protocol, render
 from .const import ALIVE, DOMAIN, FADE_IN, FADE_OUT, FADE_PICK, GONE, HABITS, MODELS, SOURCE, WARM, Habits
-from .engine import SETTLE, Engine, Lamp, Speeds, clock, led
+from .engine import SETTLE, Engine, Lamp, Speeds, clock, deepen, led
 
 _LOGGER = logging.getLogger(__name__)
 AMBER = (1.0, 0.5, 0.0)  # a pure color to start from when a mode has none
@@ -163,6 +163,8 @@ class Controller:
         out = {}
         for eid, lamp in self.lamps.items():
             shown = lamp.shown if lamp.address else lamp.look(clock())
+            if not lamp.address and lamp.mode and (habits := self._habits(eid)).deep:
+                shown = [tuple((v / 255) ** (1 / 2.2) * max(c) for v in self._bulb(lamp, habits, c)[0]) for c in shown]
             dim = lamp.level / 100
             out[eid] = ["".join(f"{round(v * dim * 255):02x}" for v in c) for c in shown]
         return out
@@ -498,14 +500,14 @@ class Controller:
             b += habits.cool * g * (1 - r)
             low = min(r, g, b)
             r, g, b = r - low, g - low, b - low  # what is pure stays pure, or its white LEDs would join in
-        if g > max(r, b) and not habits.warm:
-            r = max(0.0, (r - 0.2) / 0.8)
+        if habits.deep:
+            r, g, b = deepen((r, g, b))
         most = max(r, g, b)
         # what is as bright to the eye as a small globe can take without looking white; white itself may be as bright as it likes
         clear = 1 - (1 - min(1.0, habits.clear * most / (0.21 * r + 0.72 * g + 0.07 * b))) * (1 - min(r, g, b) / most)
         rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
         if lamp.mode in render.EVEN:
-            return rgb, max(1, round(lamp.level))
+            return rgb, max(1, round(clear**habits.glow * lamp.level))
         return rgb, max(1, min(100, round((max(power) / 255 * clear) ** habits.glow * lamp.level)))
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:

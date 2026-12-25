@@ -16,7 +16,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, setup_
 from custom_components.govee_zones import render
 from custom_components.govee_zones.const import DOMAIN, HABITS, Habits
 from custom_components.govee_zones.controller import Controller
-from custom_components.govee_zones.engine import EPOCH, clock
+from custom_components.govee_zones.engine import EPOCH, clock, deepen
 
 ADAPTERS = [{"name": "lo", "index": 1, "enabled": True, "auto": True, "default": True, "ipv4": [{"address": "127.0.0.1", "network_prefix": 8}], "ipv6": []}]
 
@@ -384,13 +384,46 @@ def test_a_small_globe_never_washes_out() -> None:
     """The globe of a small bulb looks white when its color is too bright for the eye. Green gets as bright as red looks, without any red in it."""
     controller, lamp = Controller.__new__(Controller), SimpleNamespace(level=100, mode="Christmas")
     orb, other = HABITS["H6008"], Habits(every=0.25, fade=False, glow=0.8)
-    red, green, cyan, white = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0), (0.0, 1.0, 1.0), (1.0, 1.0, 1.0)
+    green = (0.26, 0.82, 0.0)
     assert controller._bulb(lamp, orb, green)[0] == [0, 255, 0] and controller._bulb(lamp, other, green)[0][0] > 20
     assert 28 <= controller._bulb(lamp, orb, green)[1] <= 36 and controller._bulb(lamp, other, green)[1] > 55
-    assert controller._bulb(lamp, orb, cyan)[1] < 0.65 * controller._bulb(lamp, other, cyan)[1]
-    assert controller._bulb(lamp, orb, white)[1] > 0.6 * controller._bulb(lamp, other, white)[1]
-    for color in (red, (1.0, 0.4, 0.0), (0.2, 0.0, 1.0)):
+    for color in ((1.0, 0.0, 0.0), (0.2, 0.0, 1.0), (1.0, 0.0, 0.5)):  # these are deep already
         assert controller._bulb(lamp, orb, color) == controller._bulb(lamp, other, color)
+
+
+@pytest.mark.parametrize("mode", render.MODES)
+def test_frosted_glass_gets_deep_colors_only(mode: str) -> None:
+    """Any white in the light makes frosted glass milky, and so do bright yellow and cyan. Nothing of that in any mode, and no jumps because of it."""
+    controller, lamp, orb = Controller.__new__(Controller), SimpleNamespace(level=100, mode=mode), HABITS["H6008"]
+    zone = render.Zone(0.27, seed=5.0, route=0.3, home=0.27)
+    total = milky = 0
+    for i in range(4000):
+        color = render.MODES[mode](1000 + i * 0.05, zone)
+        if max(color) < 0.05:
+            continue
+        rgb, light = controller._bulb(lamp, orb, color)
+        assert min(rgb) <= 1, (color, rgb)  # never all three LEDs
+        r, g, b = (v / 255 for v in rgb)
+        total += light
+        milky += light if g > 0.5 and max(r, b) > 0.5 else 0
+        assert 0.21 * r + 0.72 * g + 0.07 * b < 0.34 or light < 100
+    assert milky < (0.12 if mode in ("Party", "Rainbow", "Fireworks", "Northern lights") else 0.03) * total, (mode, milky / total)  # on the way from green to blue
+
+
+def test_deeper_colors_do_not_jump() -> None:
+    last = None
+    for i in range(6 * 400 + 1):  # around the whole color wheel, and from white to blue
+        side, x = divmod(i / 400, 1)
+        up, down = x, 1 - x
+        parts = [(1, up, 0), (down, 1, 0), (0, 1, up), (0, down, 1), (up, 0, 1), (1, 0, down)][int(side) % 6]
+        now = deepen(parts)
+        assert max(now) == pytest.approx(max(parts)) and min(now) == 0
+        assert last is None or max(abs(a - b) for a, b in zip(now, last)) < 0.02, (parts, now, last)
+        last = now
+    for i in range(401):
+        x = i / 400
+        assert min(deepen((1 - x, 0.69 * (1 - x), 0.94 + 0.06 * x))) == pytest.approx(0, abs=1e-9)
+    assert deepen((1.0, 0.69, 0.94))[2] == 1.0 and deepen((0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
 
 
 async def test_a_slow_bulb_changes_its_color_in_the_dark(home) -> None:
