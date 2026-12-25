@@ -446,7 +446,7 @@ class Controller:
             if state and state.state != STATE_UNAVAILABLE and now >= lamp.held:
                 swap = next((i for i in range(1, len(seen)) if self._clash(seen[i - 1][1], seen[i][1], habits)), 0)
                 if swap and not lamp.sudden:
-                    if (left := seen[swap][0] - habits.dark - habits.turn) > 0:
+                    if (left := seen[swap][0] - (0.2 if lamp.mode in render.LIT else habits.dark) - habits.turn) > 0:
                         wait = min(wait, left)  # be back in time
                     elif sent:
                         sent = await self._swap(lamp, habits, sent, now + seen[swap][0])
@@ -512,13 +512,15 @@ class Controller:
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:
         """Change to a very different color at a certain moment, in the dark. Left to itself, a bulb would go from red to green through a pale yellow."""
-        dark = max(1, round(0.06 * lamp.level))
+        lit = render.LIT.get(lamp.mode)  # some modes only get dim for it
+        dark = max(1, round(lit * sent[1] if lit else 0.06 * lamp.level))
         await self._light(lamp.entity_id, transition=0.2 if habits.fade else 0, **_bright(dark))
         await asyncio.sleep(max(when - habits.turn - clock(), 0))
         now = clock()
         soon = [c for ahead, c in self._ahead(lamp, habits) if -STEP / 2 < now + ahead - when <= habits.every - STEP / 2]
         rgb, light = self._bulb(lamp, habits, max(soon, key=max))
         if habits.fade or habits.turn:
+            dark = max(1, round(0.75 * light)) if lit else dark  # the mode itself is a little dimmer here
             await self._light(lamp.entity_id, rgb_color=rgb, transition=0, **_bright(dark))
             await asyncio.sleep(max(when - clock(), 0))
         await self._light(lamp.entity_id, **({} if habits.turn else {"rgb_color": rgb}), transition=0.3 if habits.fade else 0, **_bright(light))

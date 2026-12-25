@@ -241,27 +241,34 @@ def pulse(x: float, z: Zone, plan: tuple, rise: float = 0.22) -> tuple[float, in
 # green at half the power of red, as in the classic holiday palettes: any brighter and it washes out to mint and drowns the red next to it
 _RED, _GREEN = (1.0, 0.0, 0.0), (0.26, 0.82, 0.0)
 CAROL = 3.6  # seconds that a lamp keeps a color
-_TRADE = 0.16  # how long after the lamps next to it every second lamp changes, in bars: while one half is dark, the other half shines
+_TRADE = 0.16  # how long after the lamps next to it every second lamp changes, in bars
+_PUSH = 0.3  # how long a new color needs to push the old one out of a lamp with zones, in bars
+LIT = {"Christmas": 0.4}  # modes in which no lamp ever goes out: how much of its light a bulb keeps while it changes its color
+
+
+def pushed(x: float, z: Zone) -> tuple[int, float, float]:
+    """Which color a zone has at x, how far along its lamp it is on the way of that color, and its light: a little less at the moment it changes.
+    It changes at once, so there is no color in between, and never goes out. Colors come in from one end in turns."""
+
+    def way(k: int) -> float:
+        return 0.5 if z.gap >= 1 else z.run if k % 2 == 0 else 1 - z.run
+
+    def start(k: int) -> float:
+        return k + _PUSH * (way(k) - 0.5)
+
+    k = floor(x) + 1
+    while start(k) > x:
+        k -= 1
+    return k, way(k), 0.62 + 0.38 * ease(min(x - start(k), start(k + 1) - x) / 0.09)
 
 
 def christmas(t: float, z: Zone) -> RGB:
     """Like the lights on a tree: red, green, red, green along the home, and once in a bar all lamps trade colors. In between every lamp swells up and
-    calms down again. In a lamp with zones red runs in and swells one way, green the other way."""
-
-    def way(k: int) -> float:
-        """How far along its lamp a zone is, for the color of bar k."""
-        return 0.5 if z.gap >= 1 else z.run if (k + rank(z)) % 2 == 0 else 1 - z.run
-
-    def start(k: int) -> float:
-        return k + _TRADE * (rank(z) % 2) + 0.14 * (way(k) - 0.5)
-
-    x = t / CAROL
-    k = floor(x) + 1
-    while start(k) > x:
-        k -= 1
-    p, left = x - start(k), start(k + 1) - x
-    swell = 0.68 + 0.32 * hill(way(k) - 1.7 * (x - k - _TRADE * (rank(z) % 2)) + 0.35, 0.55)
-    return dim((_RED, _GREEN)[(k + rank(z)) % 2], max(0.03, swell * ease(p / 0.12) * ease(left / 0.12)))
+    calms down again. In a lamp with zones red pushes green out at one end, and green pushes red out at the other."""
+    x = t / CAROL - _TRADE * (rank(z) % 2) + rank(z)  # one bar later for every lamp, so neighbors have opposite colors
+    k, way, light = pushed(x, z)
+    swell = 0.76 + 0.24 * hill(way - 1.7 * (x - k) + 0.35, 0.55)
+    return dim((_RED, _GREEN)[k % 2], swell * light)
 
 
 _FIRE = rgb("ffb000", "ff8800", "ff5a00", "ff2800", "e01000")
@@ -461,10 +468,10 @@ def column(x: float, z: Zone) -> tuple[float, int]:
 
 
 def solo_christmas(t: float, z: Zone) -> RGB:
-    """Red in one bar, green in the next: the lamp fills up like a tree and empties again, light flies up and down it, and opens from its middle."""
-    light, k = column(t / CAROL, z)
-    p = t / CAROL - k
-    return dim((_RED, _GREEN)[k % 2], max(0.03, (0.26 + 0.74 * light) * ease(p / 0.12) * ease((1 - p) / 0.12)))
+    """Red in one bar, green in the next, each pushing the other out of the lamp. On top of that it gets brighter from the floor up like a tree and calms
+    down again, light flies up and down it, and opens from its middle."""
+    k, _, change = pushed(t / CAROL, z)
+    return dim((_RED, _GREEN)[k % 2], (0.55 + 0.45 * column(t / CAROL, z)[0]) * change)
 
 
 def solo_fireside(t: float, z: Zone) -> RGB:

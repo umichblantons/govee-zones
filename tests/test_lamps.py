@@ -439,8 +439,9 @@ async def test_a_slow_bulb_changes_its_color_in_the_dark(home) -> None:
     turns = [i for i, call in enumerate(calls) if call[3] and i > 1]
     assert len(turns) >= 2, calls
     for i in turns:
-        assert calls[i - 1][2] <= 20 and calls[i][2] <= 20, calls[i - 2 : i + 3]  # dark before, and dark with the new color
-        assert calls[i][0] - calls[i - 1][0] > 0.35 and calls[i + 1][0] - calls[i][0] > 0.2, calls[i - 2 : i + 3]
+        before, after = calls[i - 2][2], calls[i + 2][2]
+        assert 0.25 * before < calls[i - 1][2] < 0.6 * before and 0.4 * after < calls[i][2] < 0.95 * after, calls[i - 2 : i + 3]  # dim, but not out
+        assert calls[i][0] - calls[i - 1][0] > 0.12 and calls[i + 1][0] - calls[i][0] > 0.2, calls[i - 2 : i + 3]
         assert calls[i + 1][2] - 5 <= calls[i + 2][2] <= calls[i + 3][2] + 5, calls[i : i + 4]  # and then only brighter
 
 
