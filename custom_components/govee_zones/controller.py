@@ -503,12 +503,10 @@ class Controller:
         if habits.deep:
             r, g, b = deepen((r, g, b))
         most = max(r, g, b)
-        # what is as bright to the eye as a small globe can take without looking white; white itself may be as bright as it likes
-        clear = 1 - (1 - min(1.0, habits.clear * most / (0.21 * r + 0.72 * g + 0.07 * b))) * (1 - min(r, g, b) / most)
         rgb = [round((v / most) ** (1 / habits.gamma) * 255) for v in (r, g, b)]
         if lamp.mode in render.EVEN:
-            return rgb, max(1, round(clear**habits.glow * lamp.level))
-        return rgb, max(1, min(100, round((max(power) / 255 * clear) ** habits.glow * lamp.level)))
+            return rgb, max(1, round(lamp.level))
+        return rgb, max(1, min(100, round((max(power) / 255) ** habits.glow * lamp.level)))
 
     async def _swap(self, lamp: Lamp, habits: Habits, sent: tuple[list[int], int], when: float) -> tuple[list[int], int]:
         """Change to a very different color at a certain moment, in the dark. Left to itself, a bulb would go from red to green through a pale yellow."""

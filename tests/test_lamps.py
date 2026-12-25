@@ -380,15 +380,16 @@ async def test_timing(home, hass_ws_client) -> None:
     assert {what for _, _, what, *_ in trace} == {"told", "says"}
 
 
-def test_a_small_globe_never_washes_out() -> None:
-    """The globe of a small bulb looks white when its color is too bright for the eye. Green gets as bright as red looks, without any red in it."""
-    controller, lamp = Controller.__new__(Controller), SimpleNamespace(level=100, mode="Christmas")
-    orb, other = HABITS["H6008"], Habits(every=0.25, fade=False, glow=0.8)
+def test_a_small_globe_shines_as_bright_as_it_can() -> None:
+    """The orb gives its full light in every color. Only its colors are deeper than those of other bulbs."""
+    controller, orb, other = Controller.__new__(Controller), HABITS["H6008"], Habits(every=0.25, fade=False, glow=0.8)
+    lamp, rainbow = SimpleNamespace(level=100, mode="Christmas"), SimpleNamespace(level=100, mode="Rainbow")
     green = (0.26, 0.82, 0.0)
     assert controller._bulb(lamp, orb, green)[0] == [0, 255, 0] and controller._bulb(lamp, other, green)[0][0] > 20
-    assert 28 <= controller._bulb(lamp, orb, green)[1] <= 36 and controller._bulb(lamp, other, green)[1] > 55
-    for color in ((1.0, 0.0, 0.0), (0.2, 0.0, 1.0), (1.0, 0.0, 0.5)):  # these are deep already
-        assert controller._bulb(lamp, orb, color) == controller._bulb(lamp, other, color)
+    for color in (green, (1.0, 0.0, 0.0), (0.2, 0.0, 1.0), (0.4, 0.0, 0.2), (0.0, 0.3, 0.0)):
+        assert controller._bulb(lamp, orb, color)[1] >= controller._bulb(lamp, other, color)[1]
+        assert controller._bulb(rainbow, orb, color)[1] == 100
+    assert controller._bulb(lamp, orb, (1.0, 0.0, 0.0))[1] == 100 and controller._bulb(lamp, orb, green)[1] > 65
 
 
 @pytest.mark.parametrize("mode", render.MODES)
@@ -406,7 +407,6 @@ def test_frosted_glass_gets_deep_colors_only(mode: str) -> None:
         r, g, b = (v / 255 for v in rgb)
         total += light
         milky += light if g > 0.5 and max(r, b) > 0.5 else 0
-        assert 0.21 * r + 0.72 * g + 0.07 * b < 0.34 or light < 100
     assert milky < (0.12 if mode in ("Party", "Rainbow", "Fireworks", "Northern lights") else 0.03) * total, (mode, milky / total)  # on the way from green to blue
 
 
